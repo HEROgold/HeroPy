@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import wraps
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -69,7 +69,7 @@ class _CombinedPredicate[**P](Predicate[P]):
         *,
         func: Callable[[], bool],
     ) -> None:
-        super().__init__(func)
+        super().__init__(cast("Callable[P, bool]", func))
         if right is None and operand != "NOT":
             msg = "Right predicate is required for AND/OR"
             raise ValueError(msg)
@@ -79,11 +79,9 @@ class _CombinedPredicate[**P](Predicate[P]):
 
     def __repr__(self) -> str:
         """Return a string representation of the combined predicate."""
-        match self.operand:
-            case "NOT":
-                return f"(NOT {self.left!r})"
-            case _:
-                return f"({self.left!r} {self.operand} {self.right!r})"
+        if self.operand == "NOT":
+            return f"(NOT {self.left!r})"
+        return f"({self.left!r} {self.operand} {self.right!r})"
 
 
 def predicate[**P](*args1: P.args, **kwargs1: P.kwargs) -> Callable[[Callable[P, bool]], Callable[P, Predicate[P]]]:
