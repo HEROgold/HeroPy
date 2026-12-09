@@ -128,10 +128,14 @@ class TypeArg[X]:
 
 def _is_unresolved(item: object) -> bool:
     """Return whether `item` is, or contains, a type variable."""
-    if isinstance(item, TypeVar | ParamSpec | TypeVarTuple):
-        return True
-    # `list[T]` and the like carry their free type variables in `__parameters__`
-    return not isinstance(item, type) and bool(getattr(item, "__parameters__", ()))
+    match item:
+        case TypeVar() | ParamSpec() | TypeVarTuple():
+            return True
+        case type():
+            return False
+        case _:
+            # `list[T]` and the like carry their free type variables in `__parameters__`
+            return bool(getattr(item, "__parameters__", ()))
 
 
 def _display_name(item: object) -> str:
