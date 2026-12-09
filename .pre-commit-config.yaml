@@ -1,6 +1,10 @@
 default_language_version:
   python: python3.15
 
+# pre-commit.ci has no network and no uvx, so these hooks only run locally and in the CI workflows.
+ci:
+  skip: [uv-lock, funcsort, ruff-format, ruff-check, ty-check]
+
 repos:
   # Generic hygiene checks — cheap, language-agnostic safety nets.
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -14,11 +18,11 @@ repos:
       - id: check-toml
       - id: check-yaml
       - id: check-ast
-      - id: check-docstring-first
       - id: debug-statements
       - id: name-tests-test
         args: [--pytest-test-first]
         files: ^tests/
+        exclude: ^tests/typecheck/
 
   # Keep uv.lock honest whenever pyproject.toml changes.
   - repo: https://github.com/astral-sh/uv-pre-commit

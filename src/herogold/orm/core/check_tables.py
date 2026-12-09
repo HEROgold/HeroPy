@@ -28,6 +28,15 @@ class TableCheck:
     """Directory where the table classes are defined."""
 
 
+def _is_table_keyword(kw: ast.keyword) -> bool:
+    """Return whether `kw` is the `table=True` class keyword."""
+    match kw:
+        case ast.keyword(arg="table", value=ast.Constant(value=True)):
+            return True
+        case _:
+            return False
+
+
 def find_table_classes(py_path: Path) -> list[str]:
     """Find all class names in the given Python file that define SQLModel tables."""
     src = py_path.read_text(encoding="utf8")
@@ -35,21 +44,12 @@ def find_table_classes(py_path: Path) -> list[str]:
     names: list[str] = []
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
+        match node:
             # Check for keyword table=True in class definition (e.g. class X(SQLModel, table=True))
-            has_table_kw = False
-            for kw in getattr(node, "keywords", []):
-                if getattr(kw, "arg", None) == "table":
-                    val = getattr(kw, "value", None)
-                    # ast.Constant for Python 3.8+, ast.NameConstant for older
-                    if (isinstance(val, ast.Constant) and val.value is True) or (
-                        type(val).__name__ == "NameConstant" and getattr(val, "value", None) is True
-                    ):
-                        has_table_kw = True
-                        break
-
-            if has_table_kw:
+            case ast.ClassDef(keywords=keywords) if any(_is_table_keyword(kw) for kw in keywords):
                 names.append(node.name)
+            case _:
+                pass
 
     return names
 
@@ -61,24 +61,22 @@ def load_all_list(init_path: Path) -> list[str]:
 
     for node in tree.body:
         # Look for assignment to __all__
-        if not isinstance(node, ast.Assign):
-            continue
-
-        for target in node.targets:
-            if not isinstance(target, ast.Name) or target.id != "__all__":
-                continue
-
-            value = node.value
-            if not isinstance(value, (ast.List, ast.Tuple)):
-                continue
-
-            items: list[str] = []
-            for elt in value.elts:
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                    items.append(elt.value)
-                elif isinstance(elt, ast.Constant):
-                    add_decoded_item(items, elt)
-            return items
+        match node:
+            case ast.Assign(targets=targets, value=ast.List(elts=elts) | ast.Tuple(elts=elts)) if any(
+                isinstance(target, ast.Name) and target.id == "__all__" for target in targets
+            ):
+                items: list[str] = []
+                for elt in elts:
+                    match elt:
+                        case ast.Constant(value=str() as text):
+                            items.append(text)
+                        case ast.Constant():
+                            add_decoded_item(items, elt)
+                        case _:
+                            pass
+                return items
+            case _:
+                pass
     return []
 
 

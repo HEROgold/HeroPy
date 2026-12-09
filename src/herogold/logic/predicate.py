@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import wraps
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -69,7 +69,7 @@ class _CombinedPredicate[**P](Predicate[P]):
         *,
         func: Callable[[], bool],
     ) -> None:
-        super().__init__(func)
+        super().__init__(cast("Callable[P, bool]", func))
         if right is None and operand != "NOT":
             msg = "Right predicate is required for AND/OR"
             raise ValueError(msg)

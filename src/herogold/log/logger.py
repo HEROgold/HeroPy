@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from logging import Logger as LoggingLogger
-from string.templatelib import Interpolation, Template  # 3.14+ only, guarded in __init__  # ty: ignore[unresolved-import]
+from string.templatelib import Interpolation, Template  # 3.14+ only, guarded in __init__  # ty: ignore[import-not-found]
 from typing import TYPE_CHECKING, Any, override
 
 if TYPE_CHECKING:
@@ -28,11 +28,12 @@ class Logger(LoggingLogger):
         stacklevel: int = 1,
     ) -> None:
         # Every public logging method ends up here, so templates are handled once.
-        if isinstance(msg, Template):
-            if args:
+        match msg:
+            case Template() if args:
                 error = "a template message takes no extra arguments"
                 raise TypeError(error)
-            msg, args = self._build_msg(msg)
+            case Template():
+                msg, args = self._build_msg(msg)
         # Skip this frame, so records point at the caller instead of this file.
         super()._log(level, msg, args, exc_info, extra, stack_info, stacklevel + 1)
 
