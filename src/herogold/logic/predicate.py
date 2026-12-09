@@ -79,9 +79,11 @@ class _CombinedPredicate[**P](Predicate[P]):
 
     def __repr__(self) -> str:
         """Return a string representation of the combined predicate."""
-        if self.operand == "NOT":
-            return f"(NOT {self.left!r})"
-        return f"({self.left!r} {self.operand} {self.right!r})"
+        match self.operand:
+            case "NOT":
+                return f"(NOT {self.left!r})"
+            case _:
+                return f"({self.left!r} {self.operand} {self.right!r})"
 
 
 def predicate[**P](*args1: P.args, **kwargs1: P.kwargs) -> Callable[[Callable[P, bool]], Callable[P, Predicate[P]]]:

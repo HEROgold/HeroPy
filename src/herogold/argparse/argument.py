@@ -199,16 +199,17 @@ class Namespace(ArgparseNamespace):
     @classmethod
     def _resolve_parser(cls, parent: type[Namespace] | None, subcommand: str | None) -> ColorArgumentParser:
         """Return the parser this class's `Argument`s should register onto."""
-        if subcommand is None:
-            if parent is None:
+        match subcommand, parent:
+            case None, None:
                 parser.description = cls.__doc__
                 return parser
-            return parent._parser  # noqa: SLF001
-
-        if parent is None:
-            msg = f"{cls.__qualname__} declares subcommand={subcommand!r} but has no Namespace parent to attach to."
-            raise TypeError(msg)
-        return parent._attach_subcommand(subcommand, cls)  # noqa: SLF001
+            case None, type():
+                return parent._parser  # noqa: SLF001
+            case str(), None:
+                msg = f"{cls.__qualname__} declares subcommand={subcommand!r} but has no Namespace parent to attach to."
+                raise TypeError(msg)
+            case str(), type():
+                return parent._attach_subcommand(subcommand, cls)  # noqa: SLF001
 
     @classmethod
     def _attach_subcommand(cls, subcommand: str, child: type[Namespace]) -> ColorArgumentParser:
