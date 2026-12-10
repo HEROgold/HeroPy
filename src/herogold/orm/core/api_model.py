@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypedDict, overr
 from sqlalchemy.sql.elements import SQLCoreOperations
 from sqlmodel import Field, SQLModel, col, select
 
+from herogold.filtering.core import COMPARISONS
 from herogold.imports import ExtraImportContext
 from herogold.orm.core.model import CustomData
 from herogold.orm.custom_data import DEFAULT_SIZE_LIMIT, OutOfSpaceError, validate_size
@@ -150,12 +151,7 @@ class RequestFilter[T: _BaseModel](Filterable, Sortable):
     # `v` is intentionally Any: filter values come straight from the request body
     # (QueryFilter.value: Any) and are heterogeneous — scalar for eq/like, iterable for in_.
     _operators: ClassVar[OperatorMap] = {
-        Operator.eq: lambda c, v: c == v,
-        Operator.ne: lambda c, v: c != v,
-        Operator.gt: lambda c, v: c > v,
-        Operator.ge: lambda c, v: c >= v,
-        Operator.lt: lambda c, v: c < v,
-        Operator.le: lambda c, v: c <= v,
+        **{Operator(name): func for name, func in COMPARISONS.items()},  # shared with herogold.filtering
         Operator.like: lambda c, v: c.like(v),
         Operator.ilike: lambda c, v: c.ilike(v),
         Operator.in_: lambda c, v: c.in_(v),
