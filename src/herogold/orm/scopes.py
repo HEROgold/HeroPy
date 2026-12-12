@@ -3,6 +3,8 @@
 `orm_session()` and `Scoped.begin()` return a scope that works as `with` and as `async with`. The outermost scope opens a
 session, commits it on success and rolls it back on failure. A scope opened inside it, in the same thread and asyncio task
 on the same engine, joins it instead of opening a second transaction. The ORM never commits a session it did not open.
+
+A scope's session sends the changed rows of one model as one UPDATE per flush, also when the rows changed different columns.
 """
 
 from __future__ import annotations
@@ -15,6 +17,9 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self, cast
 
+import sqlalchemy as sa
+from sqlalchemy import event
+from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session
 
 if TYPE_CHECKING:
@@ -22,7 +27,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from sqlalchemy import Engine
-    from sqlalchemy.orm import SessionTransaction
+    from sqlalchemy.orm import InstanceState, Mapper, SessionTransaction
 
 __all__ = [
     "NoEngineBoundError",
@@ -50,38 +55,6 @@ _engine: Engine | None = None
 _scope_span: ScopeSpan | None = None
 
 
-def bind(engine: Engine | None, *, scope_span: ScopeSpan | None = None) -> None:
-    """Set the default engine for scopes, and optionally a `scope_span` that wraps each outermost scope.
-
-    `scope_span` is a callable returning a context manager. Pass `None` as the engine to unbind.
-    """
-    global _engine, _scope_span
-    _engine, _scope_span = engine, scope_span
-
-
-@contextmanager
-def bound(engine: Engine | None, *, scope_span: ScopeSpan | None = None) -> Generator[None]:
-    """Bind a default engine for the block, then restore the previous binding. Meant for tests."""
-    previous = _engine, _scope_span
-    bind(engine, scope_span=scope_span)
-    try:
-        yield
-    finally:
-        bind(previous[0], scope_span=previous[1])
-
-
-type _Owner = tuple[int, asyncio.Task[Any] | None]
-
-
-def _owner() -> _Owner:
-    """Return the thread and asyncio task the caller runs in."""
-    try:
-        task = asyncio.current_task()
-    except RuntimeError:
-        task = None
-    return threading.get_ident(), task
-
-
 @dataclass(eq=False)
 class _Scope:
     session: Session
@@ -90,21 +63,6 @@ class _Scope:
     is_async: bool
     rollback_only: bool = False
     callbacks: list[Callback] = field(default_factory=list)
-
-
-_ambient: ContextVar[_Scope | None] = ContextVar("herogold_orm_scope", default=None)
-
-
-def _begin_sqlite_transaction(session: Session) -> None:
-    """Start the transaction ourselves on pysqlite, so a SAVEPOINT is not the statement that starts it.
-
-    pysqlite begins a transaction only before DML. A SAVEPOINT issued first would start it, and RELEASE would then commit
-    it, so an outer rollback could not undo the nested work.
-    """
-    connection = session.connection()
-    dbapi_connection = connection.connection.dbapi_connection
-    if connection.dialect.driver == "pysqlite" and not cast("Any", dbapi_connection).in_transaction:
-        connection.exec_driver_sql("BEGIN")
 
 
 class _ScopeCM[T]:
@@ -128,6 +86,52 @@ class _ScopeCM[T]:
         self._token: Token[_Scope | None] | None = None
         self._span: AbstractContextManager[object] | None = None
         self._entered_by: _Owner | None = None
+
+    def __enter__(self) -> T:
+        """Open or join the scope and return the session, or the repository built on it."""
+        return self._wrap(self._enter(is_async=False))
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> bool:
+        """Commit or roll back, then run the callbacks. A coroutine returned by a callback raises `TypeError`."""
+        errors: list[Exception] = []
+        for callback in self._exit(exc):
+            try:
+                result = callback()
+                if inspect.isawaitable(result):
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    msg = "a callback returned a coroutine; use `async with` so it can be awaited"
+                    raise TypeError(msg)  # noqa: TRY301
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)
+        if errors:
+            msg = "on_commit callbacks failed after the commit"
+            raise ExceptionGroup(msg, errors)
+        return False
+
+    async def __aenter__(self) -> T:
+        """Open or join the scope and return the session, or the repository built on it."""
+        return self._wrap(self._enter(is_async=True))
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        """Commit or roll back, then run and await the callbacks in registration order."""
+        errors: list[Exception] = []
+        for callback in self._exit(exc):
+            try:
+                result = callback()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)  # every callback runs, and the commit is already done
+        if errors:
+            msg = "on_commit callbacks failed after the commit"
+            raise ExceptionGroup(msg, errors)
+        return False
 
     def _enter(self, *, is_async: bool) -> Session:
         owner = _owner()
@@ -153,6 +157,7 @@ class _ScopeCM[T]:
             self._span = _scope_span()
             self._span.__enter__()
         session = Session(engine, expire_on_commit=False)
+        event.listen(session, "before_flush", _even_out_updates)
         self._scope = _Scope(session, engine, owner, is_async)
         self._token = _ambient.set(self._scope)
         return session
@@ -216,51 +221,47 @@ class _ScopeCM[T]:
     def _wrap(self, session: Session) -> T:
         return self.factory(session) if self.factory else cast("T", session)
 
-    def __enter__(self) -> T:
-        """Open or join the scope and return the session, or the repository built on it."""
-        return self._wrap(self._enter(is_async=False))
 
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> bool:
-        """Commit or roll back, then run the callbacks. A coroutine returned by a callback raises `TypeError`."""
-        errors: list[Exception] = []
-        for callback in self._exit(exc):
-            try:
-                result = callback()
-                if inspect.isawaitable(result):
-                    if inspect.iscoroutine(result):
-                        result.close()
-                    msg = "a callback returned a coroutine; use `async with` so it can be awaited"
-                    raise TypeError(msg)  # noqa: TRY301
-            except Exception as error:  # noqa: BLE001
-                errors.append(error)
-        if errors:
-            msg = "on_commit callbacks failed after the commit"
-            raise ExceptionGroup(msg, errors)
-        return False
+type _Owner = tuple[int, asyncio.Task[Any] | None]
 
-    async def __aenter__(self) -> T:
-        """Open or join the scope and return the session, or the repository built on it."""
-        return self._wrap(self._enter(is_async=True))
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> bool:
-        """Commit or roll back, then run and await the callbacks in registration order."""
-        errors: list[Exception] = []
-        for callback in self._exit(exc):
-            try:
-                result = callback()
-                if inspect.isawaitable(result):
-                    await result
-            except Exception as error:  # noqa: BLE001
-                errors.append(error)  # every callback runs, and the commit is already done
-        if errors:
-            msg = "on_commit callbacks failed after the commit"
-            raise ExceptionGroup(msg, errors)
-        return False
+class Scoped:
+    """Mixin for a `Repository` subclass that adds `begin()`."""
+
+    @classmethod
+    def begin(
+        cls,
+        engine: Engine | None = None,
+        *,
+        new: bool = False,
+        savepoint: bool = True,
+        durable: bool = False,
+    ) -> _ScopeCM[Self]:
+        """Return a scope that yields `cls(session)`. The arguments are those of `orm_session`."""
+        return _ScopeCM(engine, new=new, savepoint=savepoint, durable=durable, factory=cast("Any", cls))
+
+
+def bind(engine: Engine | None, *, scope_span: ScopeSpan | None = None) -> None:
+    """Set the default engine for scopes, and optionally a `scope_span` that wraps each outermost scope.
+
+    `scope_span` is a callable returning a context manager. Pass `None` as the engine to unbind.
+    """
+    global _engine, _scope_span
+    _engine, _scope_span = engine, scope_span
+
+
+_ambient: ContextVar[_Scope | None] = ContextVar("herogold_orm_scope", default=None)
+
+
+@contextmanager
+def bound(engine: Engine | None, *, scope_span: ScopeSpan | None = None) -> Generator[None]:
+    """Bind a default engine for the block, then restore the previous binding. Meant for tests."""
+    previous = _engine, _scope_span
+    bind(engine, scope_span=scope_span)
+    try:
+        yield
+    finally:
+        bind(previous[0], scope_span=previous[1])
 
 
 def orm_session(
@@ -278,22 +279,6 @@ def orm_session(
     outermost scope roll back and raise `ScopeRolledBack`. `durable=True` raises if a scope is already open.
     """
     return _ScopeCM(engine, new=new, savepoint=savepoint, durable=durable)
-
-
-class Scoped:
-    """Mixin for a `Repository` subclass that adds `begin()`."""
-
-    @classmethod
-    def begin(
-        cls,
-        engine: Engine | None = None,
-        *,
-        new: bool = False,
-        savepoint: bool = True,
-        durable: bool = False,
-    ) -> _ScopeCM[Self]:
-        """Return a scope that yields `cls(session)`. The arguments are those of `orm_session`."""
-        return _ScopeCM(engine, new=new, savepoint=savepoint, durable=durable, factory=cast("Any", cls))
 
 
 def on_commit(fn: Callback) -> None:
@@ -315,3 +300,52 @@ def on_commit(fn: Callback) -> None:
         fn()
         return
     scope.callbacks.append(fn)
+
+
+def _owner() -> _Owner:
+    """Return the thread and asyncio task the caller runs in."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return threading.get_ident(), task
+
+
+def _even_out_updates(session: Session, _context: object, _instances: object) -> None:
+    """Mark the same columns changed on every changed row of a model, so its flush sends one UPDATE.
+
+    SQLAlchemy sends one executemany UPDATE for each run of rows, in primary-key order, that changed the same columns.
+    Rows that changed different columns break the runs, and each run costs a statement and a round trip. Every changed
+    row of a model gets the union of its model's changed columns, so a few unchanged values go back to the database
+    and the rows share one statement. A column that is not loaded on a row stays unmarked there.
+    """
+    rows: dict[Mapper[Any], list[tuple[Any, InstanceState[Any]]]] = {}
+    changed: dict[Mapper[Any], set[str]] = {}
+    for instance in session.dirty:
+        state = sa.inspect(instance)
+        mapper = state.mapper
+        keys = {
+            attr.key for attr in mapper.column_attrs if attr.key in state.dict and state.attrs[attr.key].history.has_changes()
+        }
+        if keys:
+            rows.setdefault(mapper, []).append((instance, state))
+            changed.setdefault(mapper, set()).update(keys)
+    for mapper, members in rows.items():
+        primary = {mapper.get_property_by_column(column).key for column in mapper.primary_key}
+        keys = changed[mapper] - primary
+        for instance, state in members:
+            for key in keys:
+                if key in state.dict and key not in state.committed_state:
+                    flag_modified(instance, key)
+
+
+def _begin_sqlite_transaction(session: Session) -> None:
+    """Start the transaction ourselves on pysqlite, so a SAVEPOINT is not the statement that starts it.
+
+    pysqlite begins a transaction only before DML. A SAVEPOINT issued first would start it, and RELEASE would then commit
+    it, so an outer rollback could not undo the nested work.
+    """
+    connection = session.connection()
+    dbapi_connection = connection.connection.dbapi_connection
+    if connection.dialect.driver == "pysqlite" and not cast("Any", dbapi_connection).in_transaction:
+        connection.exec_driver_sql("BEGIN")

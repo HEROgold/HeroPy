@@ -6,7 +6,7 @@ import functools
 import os
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, cast
 
 import pytest
 import sqlalchemy as sa
@@ -14,26 +14,19 @@ from sqlmodel import Session, SQLModel
 
 from herogold.orm import NoEngineBoundError, Repository, Scoped, ScopeRolledBack, bind, bound, on_commit, orm_session
 from herogold.orm.core.model import BaseModel
+from herogold.orm.testing import StatementCounter, count_statements
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator
     from contextlib import AbstractContextManager
 
 
-def async_test[**P](fn: Callable[P, Coroutine[object, object, None]]) -> Callable[P, None]:
-    @functools.wraps(fn)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
-        asyncio.run(fn(*args, **kwargs))
-
-    return wrapper
-
-
-POSTGRES_URL = os.environ.get("HEROPY_TEST_POSTGRES_URL")
-
-
 class ScopeSale(BaseModel, table=True):
     title: str = ""
     percent: int = 0
+
+
+POSTGRES_URL = os.environ.get("HEROPY_TEST_POSTGRES_URL")
 
 
 class ScopeProp(BaseModel, table=True):
@@ -47,9 +40,6 @@ class Sales(Scoped, Repository[ScopeSale]):
 
 class Props(Scoped, Repository[ScopeProp]):
     pass
-
-
-TABLES = [ScopeSale.__table__, ScopeProp.__table__]
 
 
 class Db:
@@ -73,6 +63,17 @@ class Db:
         with self.watcher.begin() as c:
             c.execute(sa.text("delete from scopesale"))
             c.execute(sa.text("delete from scopeprop"))
+
+
+TABLES = [ScopeSale.__table__, ScopeProp.__table__]
+
+
+def async_test[**P](fn: Callable[P, Coroutine[object, object, None]]) -> Callable[P, None]:
+    @functools.wraps(fn)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
+        asyncio.run(fn(*args, **kwargs))
+
+    return wrapper
 
 
 NEEDS_POSTGRES = pytest.mark.skipif(not POSTGRES_URL, reason="HEROPY_TEST_POSTGRES_URL unset")
@@ -502,19 +503,6 @@ def test_scope_span_wraps_each_outermost_scope_only(db: Db) -> None:
     assert events == ["enter", "body", "nested", "exit"]
 
 
-def _recording_span(seen: list[BaseException | None]) -> Callable[[], AbstractContextManager[None]]:
-    @contextmanager
-    def span() -> Iterator[None]:
-        try:
-            yield
-        except BaseException as exc:
-            seen.append(exc)
-            raise
-        seen.append(None)
-
-    return span
-
-
 def test_scope_span_sees_none_on_success(db: Db) -> None:
     seen: list[BaseException | None] = []
     with bound(db.engine, scope_span=_recording_span(seen)), Sales.begin() as sales:
@@ -579,3 +567,63 @@ def test_scoped_begin_is_a_repository_over_a_sqlmodel_session(db: Db) -> None:
         assert isinstance(sales.session, Session)
         sales.upsert(sale())
         assert sales.qs().count() == 1
+
+
+def test_a_scope_updates_rows_that_changed_different_columns_in_one_statement(db: Db) -> None:
+    _seed_sales(db, 10)
+
+    with count_statements(db.engine) as counter, Sales.begin(db.engine) as sales:
+        for i, row in enumerate(sales.qs().order_by(ScopeSale.id), start=1):
+            row.title = f"new{i}"
+            if i % 2:
+                row.percent = i
+
+    assert len(_updates(counter)) == 1
+    with Sales.begin(db.engine) as sales:
+        stored = {row.id: (row.title, row.percent) for row in sales.qs()}
+    assert stored == {i: (f"new{i}", i if i % 2 else 0) for i in range(1, 11)}
+
+
+def test_a_scope_leaves_unchanged_rows_out_of_the_update(db: Db) -> None:
+    _seed_sales(db, 4)
+    written: list[object] = []
+
+    def record(_conn: object, _cursor: object, statement: str, params: object, _context: object, many: bool) -> None:  # noqa: FBT001
+        if statement.lstrip().upper().startswith("UPDATE"):
+            written.extend(cast("list[object]", params) if many else [params])
+
+    sa.event.listen(db.engine, "before_cursor_execute", record)
+    try:
+        with Sales.begin(db.engine) as sales:
+            rows = sales.qs().order_by(ScopeSale.id).all()
+            rows[0].title = "changed"
+            rows[2].percent = 9
+    finally:
+        sa.event.remove(db.engine, "before_cursor_execute", record)
+
+    assert len(written) == 2
+
+
+def _recording_span(seen: list[BaseException | None]) -> Callable[[], AbstractContextManager[None]]:
+    @contextmanager
+    def span() -> Iterator[None]:
+        try:
+            yield
+        except BaseException as exc:
+            seen.append(exc)
+            raise
+        seen.append(None)
+
+    return span
+
+
+# ---- batched updates ----
+
+
+def _seed_sales(db: Db, total: int) -> None:
+    with Sales.begin(db.engine) as sales:
+        sales.add_all(ScopeSale(id=i, title=f"s{i}", percent=0) for i in range(1, total + 1))
+
+
+def _updates(counter: StatementCounter) -> list[str]:
+    return [statement for statement in counter.statements if statement.lstrip().upper().startswith("UPDATE")]
