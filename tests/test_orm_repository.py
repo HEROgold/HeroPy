@@ -42,13 +42,58 @@ class Sales(Repository[RepoSale]):
     pass
 
 
-def _seed(session: Session, total: int = 50, deleted: int = 5) -> Sales:
-    sales = Sales(session)
-    sales.add_all(RepoSale(id=i, title=f"s{i}", percent=10) for i in range(1, total + 1))
-    session.flush()
-    sales.qs().where(RepoSale.id <= deleted).soft_delete()
-    session.flush()
-    return sales
+class RepoBox(BaseModel, table=True):
+    name: str = ""
+    items = Relationship[list["RepoItem"]]()
+
+
+class RepoItem(BaseModel, table=True):
+    sku: str = ""
+    price: int = 0
+    note: str | None = None
+    box = Relationship[Optional["RepoBox"]]()
+    natural_key: ClassVar[tuple[str, ...]] = ("sku",)
+
+
+class RepoGhost(BaseModel, table=True):
+    name: str = ""
+    natural_key: ClassVar[tuple[str, ...]] = ("name",)
+
+    @classmethod
+    def soft_delete_criteria(cls) -> ColumnElement[bool]:
+        return cls.name != "ghost"
+
+
+class RepoRedefined(BaseModel, table=True):
+    name: str = ""
+
+    @classmethod
+    def default_criteria(cls) -> list[ColumnElement[bool]]:
+        return [cls.name != "archived"]  # redefines what is hidden and drops soft_delete_criteria()
+
+
+class RepoPlain(DataModel, table=True):
+    name: str = ""
+
+
+class TierBase[T: BaseModel](Repository[T]):
+    pass
+
+
+class TierMid[U: BaseModel](TierBase[U]):
+    pass
+
+
+class TierSales(TierBase[RepoSale]):
+    pass
+
+
+class TierDeepSales(TierMid[RepoSale]):
+    pass
+
+
+class TierPlainSales(TierSales):
+    pass
 
 
 def test_model_from_subclass_and_from_generic_alias(session: Session) -> None:
@@ -256,6 +301,9 @@ def test_bulk_update(session: Session) -> None:
     assert sales[10].percent == 10
 
 
+configure([RepoBox, RepoItem])
+
+
 def test_bulk_purge(session: Session) -> None:
     sales = _seed(session)
 
@@ -339,31 +387,6 @@ def test_upsert_empty_runs_nothing(session: Session) -> None:
         assert sales.upsert([]) == []
 
 
-class RepoBox(BaseModel, table=True):
-    name: str = ""
-    items = Relationship[list["RepoItem"]]()
-
-
-class RepoItem(BaseModel, table=True):
-    sku: str = ""
-    price: int = 0
-    note: str | None = None
-    box = Relationship[Optional["RepoBox"]]()
-    natural_key: ClassVar[tuple[str, ...]] = ("sku",)
-
-
-configure([RepoBox, RepoItem])
-
-
-class RepoGhost(BaseModel, table=True):
-    name: str = ""
-    natural_key: ClassVar[tuple[str, ...]] = ("name",)
-
-    @classmethod
-    def soft_delete_criteria(cls) -> ColumnElement[bool]:
-        return cls.name != "ghost"
-
-
 def test_upsert_without_update_keeps_fields_the_new_row_never_set(session: Session) -> None:
     items = Repository[RepoItem](session)
     items.add(RepoItem(sku="A", price=1, note="gift"))
@@ -416,6 +439,17 @@ def test_upsert_looks_keys_up_in_chunks(session: Session, monkeypatch: pytest.Mo
     assert {row.price for row in items.qs().where(RepoItem.sku.in_([f"k{i}" for i in range(10)]))} == {2}
 
 
+def test_upsert_of_thousands_looks_keys_up_in_one_select(session: Session) -> None:
+    tags = Repository[RepoTag](session)
+    tags.add_all(RepoTag(owner=f"o{i}", label="x") for i in range(2000))
+    session.flush()
+
+    with count_statements(session.get_bind()) as counter:
+        tags.upsert(RepoTag(owner=f"o{i}", label="x", weight=1) for i in range(2000))
+
+    assert counter.selects == 1
+
+
 def test_slicing_composes_with_an_existing_offset_and_limit(session: Session) -> None:
     qs = _seed(session).qs().order_by(RepoSale.id)  # alive ids 6..50
 
@@ -446,18 +480,6 @@ def test_overridden_soft_delete_criteria_is_read_by_with_deleted(session: Sessio
     assert [g.name for g in ghosts.qs()] == ["visible"]
     assert sorted(g.name for g in ghosts.qs().with_deleted()) == ["ghost", "visible"]
     assert [g.name for g in ghosts.qs().only_deleted()] == ["ghost"]
-
-
-class RepoRedefined(BaseModel, table=True):
-    name: str = ""
-
-    @classmethod
-    def default_criteria(cls) -> list[ColumnElement[bool]]:
-        return [cls.name != "archived"]  # redefines what is hidden and drops soft_delete_criteria()
-
-
-class RepoPlain(DataModel, table=True):
-    name: str = ""
 
 
 def test_with_and_only_deleted_refuse_a_model_that_redefines_default_criteria(session: Session) -> None:
@@ -558,26 +580,6 @@ def test_exists_on_an_empty_table_is_false_without_a_where_clause(session: Sessi
     assert plain.qs().exists() is True
 
 
-class TierBase[T: BaseModel](Repository[T]):
-    pass
-
-
-class TierMid[U: BaseModel](TierBase[U]):
-    pass
-
-
-class TierSales(TierBase[RepoSale]):
-    pass
-
-
-class TierDeepSales(TierMid[RepoSale]):
-    pass
-
-
-class TierPlainSales(TierSales):
-    pass
-
-
 def test_model_is_resolved_through_intermediate_generics(session: Session) -> None:
     assert TierSales(session).model is RepoSale
     assert TierDeepSales(session).model is RepoSale
@@ -627,3 +629,12 @@ def test_add_and_upsert_drop_cached_relationship_values(session: Session) -> Non
 
     items.upsert([RepoItem(sku="b", box_id=box.id)])
     assert sorted(item.sku for item in box.items) == ["a", "b"]
+
+
+def _seed(session: Session, total: int = 50, deleted: int = 5) -> Sales:
+    sales = Sales(session)
+    sales.add_all(RepoSale(id=i, title=f"s{i}", percent=10) for i in range(1, total + 1))
+    session.flush()
+    sales.qs().where(RepoSale.id <= deleted).soft_delete()
+    session.flush()
+    return sales

@@ -37,19 +37,6 @@ _ALL = "all"
 _ONLY_DELETED = "only"
 
 
-def _substitute(arg: object, origin: type, args: tuple[object, ...]) -> object:
-    """Replace the type variable `arg` of generic class `origin` by the matching entry of `args`."""
-    params = getattr(origin, "__parameters__", ())
-    if isinstance(arg, TypeVar) and arg in params and params.index(arg) < len(args):
-        return args[params.index(arg)]
-    return arg
-
-
-def _utc_now() -> datetime:
-    """Return the current time as an aware UTC datetime."""
-    return datetime.now(UTC)
-
-
 class QuerySet[T: BaseModel]:
     """Immutable, chainable query over one model.
 
@@ -76,74 +63,44 @@ class QuerySet[T: BaseModel]:
         self._deleted = deleted
         self._window = window
 
-    def _clone(
-        self,
-        stmt: SelectOfScalar[T] | None = None,
-        *,
-        deleted: str | None = None,
-        window: tuple[int, int | None] | None = None,
-    ) -> QuerySet[T]:
-        """Return a copy with the given parts replaced."""
-        return QuerySet(
-            self._session,
-            self._model,
-            self._stmt if stmt is None else stmt,
-            deleted=self._deleted if deleted is None else deleted,
-            window=self._window if window is None else window,
-        )
+    def __iter__(self) -> Iterator[T]:
+        """Iterate over every matching row (loads them all)."""
+        return iter(self.all())
 
-    def _criteria(self) -> list[ColumnElement[bool]]:
-        """Return the model criteria for the current deleted-row mode.
+    def __bool__(self) -> bool:
+        """Return whether any row matches, with EXISTS instead of COUNT.
 
-        The model's own `soft_delete_criteria()` is what `with_deleted()` removes from
-        `default_criteria()` and what `only_deleted()` negates, so a model that redefines
-        "alive" there is honoured.
+        A queryset has no `__len__` on purpose: `list(qs)`, `tuple(qs)` and `sorted(qs)` call it as a size hint
+        and would run a COUNT before the SELECT. Use `count()`.
         """
-        criteria = self._model.default_criteria()
-        if self._deleted == _ALIVE:
-            return criteria
-        alive = self._soft_delete_criterion()
-        if alive is None:  # no soft delete: nothing to remove or negate
-            return criteria
-        criteria = [criterion for criterion in criteria if not criterion.compare(alive)]
-        if self._deleted == _ONLY_DELETED:
-            criteria.append(sa.not_(alive))
-        return criteria
+        return self.exists()
 
-    def _soft_delete_criterion(self) -> ColumnElement[bool] | None:
-        """Return the model's `soft_delete_criteria()`, or None when the model has no soft delete."""
-        soft_delete = getattr(self._model, "soft_delete_criteria", None)
-        return None if soft_delete is None else soft_delete()
+    def __contains__(self, item: object) -> bool:
+        """Return whether a row, or an id, is among the matching rows."""
+        pk = item.id if isinstance(item, self._model) else item
+        if pk is None:
+            return False
+        return self.where(col(self._model.id) == pk).exists()
 
-    def _refuse_if_soft_delete_is_unapplied(self, call: str) -> None:
-        """Raise TypeError when the model has a soft-delete criterion that `default_criteria()` does not apply.
-
-        `with_deleted()` and `only_deleted()` work on the entry of `default_criteria()` that equals
-        `soft_delete_criteria()`. Without that entry they would return the wrong rows without saying so.
-        """
-        alive = self._soft_delete_criterion()
-        if alive is None or any(criterion.compare(alive) for criterion in self._model.default_criteria()):
-            return
-        msg = (
-            f"{self._model.__name__}.{call}() cannot tell which default_criteria() entry hides deleted rows, "
-            f"because none equals soft_delete_criteria(). Include soft_delete_criteria() in default_criteria(), or "
-            f"override soft_delete_criteria() to return the criterion that default_criteria() uses for 'alive'."
-        )
-        raise TypeError(msg)
-
-    @property
-    def _bounds(self) -> tuple[int, int | None]:
-        """Return the (offset, limit) applied so far, (0, None) when there is none."""
-        return self._window or (0, None)
-
-    def _refuse_after_window(self, call: str) -> None:
-        """Raise when a filter is added after `limit()` or `offset()`, which SQL would apply first."""
-        if self._window is not None:
-            msg = (
-                f"{call}() after limit() or offset() would filter before the window, not after it; "
-                f"call {call}() before limit() and offset()"
-            )
+    def __getitem__(self, index: slice) -> list[T]:
+        """Return rows by position. Only forward slices work, `qs[7]` raises TypeError."""
+        if not isinstance(index, slice):
+            msg = "a queryset has no single index; use .first(), .offset(n).first() or a slice"
             raise TypeError(msg)
+        start = index.start or 0
+        if index.step not in (None, 1) or start < 0 or (index.stop is not None and index.stop < 0):
+            msg = "only forward slices without a step are supported"
+            raise ValueError(msg)
+        base_offset, base_limit = self._bounds
+        queryset = self.offset(base_offset + start)
+        if index.stop is not None:
+            size = max(index.stop - start, 0)
+            if base_limit is not None:
+                size = min(size, max(base_limit - start, 0))
+            return queryset.limit(size).all()
+        if base_limit is not None:
+            return queryset.limit(max(base_limit - start, 0)).all()
+        return queryset.all()
 
     @property
     def select(self) -> SelectOfScalar[T]:
@@ -220,14 +177,6 @@ class QuerySet[T: BaseModel]:
             found[key[0] if isinstance(by, str) else key] = row
         return found
 
-    def _bulk_criterion(self) -> ColumnElement[bool]:
-        """Return the single where clause a bulk write uses."""
-        if self._window is not None:
-            msg = "bulk writes do not work on a sliced queryset"
-            raise TypeError(msg)
-        clause = self.select.whereclause
-        return sa.true() if clause is None else clause
-
     def update(self, **values: object) -> int:
         """Update every matching row with one UPDATE statement and return the row count."""
         stmt = sa.update(self._model).where(self._bulk_criterion()).values(**values)
@@ -249,44 +198,82 @@ class QuerySet[T: BaseModel]:
         loading.forget_cached(self._session)
         return result.rowcount
 
-    def __iter__(self) -> Iterator[T]:
-        """Iterate over every matching row (loads them all)."""
-        return iter(self.all())
+    def _clone(
+        self,
+        stmt: SelectOfScalar[T] | None = None,
+        *,
+        deleted: str | None = None,
+        window: tuple[int, int | None] | None = None,
+    ) -> QuerySet[T]:
+        """Return a copy with the given parts replaced."""
+        return QuerySet(
+            self._session,
+            self._model,
+            self._stmt if stmt is None else stmt,
+            deleted=self._deleted if deleted is None else deleted,
+            window=self._window if window is None else window,
+        )
 
-    def __bool__(self) -> bool:
-        """Return whether any row matches, with EXISTS instead of COUNT.
+    def _criteria(self) -> list[ColumnElement[bool]]:
+        """Return the model criteria for the current deleted-row mode.
 
-        A queryset has no `__len__` on purpose: `list(qs)`, `tuple(qs)` and `sorted(qs)` call it as a size hint
-        and would run a COUNT before the SELECT. Use `count()`.
+        The model's own `soft_delete_criteria()` is what `with_deleted()` removes from
+        `default_criteria()` and what `only_deleted()` negates, so a model that redefines
+        "alive" there is honoured.
         """
-        return self.exists()
+        criteria = self._model.default_criteria()
+        if self._deleted == _ALIVE:
+            return criteria
+        alive = self._soft_delete_criterion()
+        if alive is None:  # no soft delete: nothing to remove or negate
+            return criteria
+        criteria = [criterion for criterion in criteria if not criterion.compare(alive)]
+        if self._deleted == _ONLY_DELETED:
+            criteria.append(sa.not_(alive))
+        return criteria
 
-    def __contains__(self, item: object) -> bool:
-        """Return whether a row, or an id, is among the matching rows."""
-        pk = item.id if isinstance(item, self._model) else item
-        if pk is None:
-            return False
-        return self.where(col(self._model.id) == pk).exists()
+    def _soft_delete_criterion(self) -> ColumnElement[bool] | None:
+        """Return the model's `soft_delete_criteria()`, or None when the model has no soft delete."""
+        soft_delete = getattr(self._model, "soft_delete_criteria", None)
+        return None if soft_delete is None else soft_delete()
 
-    def __getitem__(self, index: slice) -> list[T]:
-        """Return rows by position. Only forward slices work, `qs[7]` raises TypeError."""
-        if not isinstance(index, slice):
-            msg = "a queryset has no single index; use .first(), .offset(n).first() or a slice"
+    def _refuse_if_soft_delete_is_unapplied(self, call: str) -> None:
+        """Raise TypeError when the model has a soft-delete criterion that `default_criteria()` does not apply.
+
+        `with_deleted()` and `only_deleted()` work on the entry of `default_criteria()` that equals
+        `soft_delete_criteria()`. Without that entry they would return the wrong rows without saying so.
+        """
+        alive = self._soft_delete_criterion()
+        if alive is None or any(criterion.compare(alive) for criterion in self._model.default_criteria()):
+            return
+        msg = (
+            f"{self._model.__name__}.{call}() cannot tell which default_criteria() entry hides deleted rows, "
+            f"because none equals soft_delete_criteria(). Include soft_delete_criteria() in default_criteria(), or "
+            f"override soft_delete_criteria() to return the criterion that default_criteria() uses for 'alive'."
+        )
+        raise TypeError(msg)
+
+    @property
+    def _bounds(self) -> tuple[int, int | None]:
+        """Return the (offset, limit) applied so far, (0, None) when there is none."""
+        return self._window or (0, None)
+
+    def _refuse_after_window(self, call: str) -> None:
+        """Raise when a filter is added after `limit()` or `offset()`, which SQL would apply first."""
+        if self._window is not None:
+            msg = (
+                f"{call}() after limit() or offset() would filter before the window, not after it; "
+                f"call {call}() before limit() and offset()"
+            )
             raise TypeError(msg)
-        start = index.start or 0
-        if index.step not in (None, 1) or start < 0 or (index.stop is not None and index.stop < 0):
-            msg = "only forward slices without a step are supported"
-            raise ValueError(msg)
-        base_offset, base_limit = self._bounds
-        queryset = self.offset(base_offset + start)
-        if index.stop is not None:
-            size = max(index.stop - start, 0)
-            if base_limit is not None:
-                size = min(size, max(base_limit - start, 0))
-            return queryset.limit(size).all()
-        if base_limit is not None:
-            return queryset.limit(max(base_limit - start, 0)).all()
-        return queryset.all()
+
+    def _bulk_criterion(self) -> ColumnElement[bool]:
+        """Return the single where clause a bulk write uses."""
+        if self._window is not None:
+            msg = "bulk writes do not work on a sliced queryset"
+            raise TypeError(msg)
+        clause = self.select.whereclause
+        return sa.true() if clause is None else clause
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +330,35 @@ class Repository[T: BaseModel]:
     def __init__(self, session: Session) -> None:
         """Use `session` for every operation. The caller commits."""
         self.session = session
+
+    def __iter__(self) -> Iterator[T]:
+        """Iterate over every alive row (loads them all)."""
+        return iter(self.qs())
+
+    def __bool__(self) -> bool:
+        """Return whether any alive row exists, with one EXISTS statement."""
+        return bool(self.qs())
+
+    def __contains__(self, item: object) -> bool:
+        """Return whether an id, or a row, is among the alive rows."""
+        return item in self.qs()
+
+    def __getitem__(self, key: int) -> T:
+        """Return the alive row with id `key`. Raises KeyError if absent or deleted, TypeError for a slice."""
+        if isinstance(key, slice):
+            msg = "repo[a:b] would read as ids; slice a queryset instead: repo.qs()[a:b]"
+            raise TypeError(msg)
+        row = self.qs().where(col(self.model.id) == key).first()
+        if row is None:
+            raise KeyError(key)
+        return row
+
+    def __delitem__(self, key: int) -> None:
+        """Soft-delete the alive row with id `key`, or delete it when the model has no `deleted_at`."""
+        queryset = self.qs().where(col(self.model.id) == key)
+        count = queryset.soft_delete() if hasattr(self.model, "deleted_at") else queryset.purge()
+        if count == 0:
+            raise KeyError(key)
 
     @property
     def model(self) -> type[T]:
@@ -421,6 +437,20 @@ class Repository[T: BaseModel]:
         loading.forget_cached(self.session)
         return results
 
+    def _stored_by_key(self, rows: list[T], names: tuple[str, ...]) -> dict[Any, T]:
+        """Load the stored rows, soft-deleted included, that match any of `rows`, in one SELECT."""
+        keys = [key for row in rows if (key := self._key_of(row, names)) is not None]
+        if not keys:
+            return {}
+        columns = [col(getattr(self.model, name)) for name in names]
+        size = loading.chunk_keys(len(columns))
+        found: dict[Any, T] = {}
+        for start in range(0, len(keys), size):
+            chunk = keys[start : start + size]
+            match = columns[0].in_(chunk) if len(columns) == 1 else sa.tuple_(*columns).in_(chunk)
+            found.update(self.qs().with_deleted().where(match).in_bulk(names[0] if len(names) == 1 else names))
+        return found
+
     @staticmethod
     def _key_of(row: T, names: tuple[str, ...]) -> Any:  # noqa: ANN401
         """Return the match key of `row`, or None when a key field is unset."""
@@ -445,45 +475,15 @@ class Repository[T: BaseModel]:
             if GENERATED in column.info and column.key in state_dict:
                 set_attribute(stored, column.key, state_dict[column.key])
 
-    def _stored_by_key(self, rows: list[T], names: tuple[str, ...]) -> dict[Any, T]:
-        """Load the stored rows, soft-deleted included, that match any of `rows`, in one SELECT."""
-        keys = [key for row in rows if (key := self._key_of(row, names)) is not None]
-        if not keys:
-            return {}
-        columns = [col(getattr(self.model, name)) for name in names]
-        size = max(loading.CHUNK_SIZE // len(columns), 1)  # bound parameters per IN list stay under the driver limit
-        found: dict[Any, T] = {}
-        for start in range(0, len(keys), size):
-            chunk = keys[start : start + size]
-            match = columns[0].in_(chunk) if len(columns) == 1 else sa.tuple_(*columns).in_(chunk)
-            found.update(self.qs().with_deleted().where(match).in_bulk(names[0] if len(names) == 1 else names))
-        return found
 
-    def __iter__(self) -> Iterator[T]:
-        """Iterate over every alive row (loads them all)."""
-        return iter(self.qs())
+def _substitute(arg: object, origin: type, args: tuple[object, ...]) -> object:
+    """Replace the type variable `arg` of generic class `origin` by the matching entry of `args`."""
+    params = getattr(origin, "__parameters__", ())
+    if isinstance(arg, TypeVar) and arg in params and params.index(arg) < len(args):
+        return args[params.index(arg)]
+    return arg
 
-    def __bool__(self) -> bool:
-        """Return whether any alive row exists, with one EXISTS statement."""
-        return bool(self.qs())
 
-    def __contains__(self, item: object) -> bool:
-        """Return whether an id, or a row, is among the alive rows."""
-        return item in self.qs()
-
-    def __getitem__(self, key: int) -> T:
-        """Return the alive row with id `key`. Raises KeyError if absent or deleted, TypeError for a slice."""
-        if isinstance(key, slice):
-            msg = "repo[a:b] would read as ids; slice a queryset instead: repo.qs()[a:b]"
-            raise TypeError(msg)
-        row = self.qs().where(col(self.model.id) == key).first()
-        if row is None:
-            raise KeyError(key)
-        return row
-
-    def __delitem__(self, key: int) -> None:
-        """Soft-delete the alive row with id `key`, or delete it when the model has no `deleted_at`."""
-        queryset = self.qs().where(col(self.model.id) == key)
-        count = queryset.soft_delete() if hasattr(self.model, "deleted_at") else queryset.purge()
-        if count == 0:
-            raise KeyError(key)
+def _utc_now() -> datetime:
+    """Return the current time as an aware UTC datetime."""
+    return datetime.now(UTC)

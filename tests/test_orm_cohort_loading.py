@@ -48,26 +48,6 @@ class CoDesk(BaseModel, table=True):
 
 configure([CoTeam, CoPlayer, CoDesk])
 
-def _set_fk(session: Session, owner: BaseModel, column: str, target: BaseModel) -> None:
-    session.execute(update(type(owner)).where(type(owner).id == owner.id).values({column: target.id}))
-
-
-def _teams(session: Session, count: int, members: int = 2) -> None:
-    teams = [CoTeam(name=f"team{i}") for i in range(count)]
-    session.add_all(teams)
-    session.flush()
-    for team in teams:
-        players = [CoPlayer(name=f"{team.name}-p{j}", team_id=team.id) for j in range(members)]
-        session.add_all(players)
-        session.flush()
-        set_attribute(team, "captain_id", players[0].id)
-    session.commit()
-    session.expunge_all()
-
-
-def _all_teams(session: Session) -> list[CoTeam]:
-    return list(session.exec(select(CoTeam).order_by(CoTeam.id)).scalars())
-
 
 def test_one_row_and_fifty_rows_cost_the_same(session: Session) -> None:
     _teams(session, 50)
@@ -136,6 +116,7 @@ def test_required_single_relationship_is_not_null_at_insert(session: Session) ->
     with pytest.raises(IntegrityError):
         session.flush()
 
+
 def test_player_team_batches_through_the_loaded_members(session: Session) -> None:
     _teams(session, 10)
     teams = _all_teams(session)
@@ -154,8 +135,12 @@ def test_chunks_at_the_module_constant(session: Session, monkeypatch: pytest.Mon
         assert all(len(t.members) == 2 for t in teams)
 
 
-def test_chunk_size_default_is_500() -> None:
-    assert loading.CHUNK_SIZE == 500
+def test_a_cohort_of_thousands_loads_in_one_statement(session: Session) -> None:
+    _teams(session, 2000, members=1)
+    teams = _all_teams(session)
+
+    with assert_statements(session.get_bind(), 1):
+        assert all(len(t.members) == 1 for t in teams)
 
 
 def test_detached_instance_loads_with_its_own_one_query(session: Session) -> None:
@@ -383,3 +368,24 @@ def test_internal_write_marks_only_its_own_block() -> None:
     with loading.internal_write():
         assert loading.is_internal_write()
     assert not loading.is_internal_write()
+
+
+def _set_fk(session: Session, owner: BaseModel, column: str, target: BaseModel) -> None:
+    session.execute(update(type(owner)).where(type(owner).id == owner.id).values({column: target.id}))
+
+
+def _teams(session: Session, count: int, members: int = 2) -> None:
+    teams = [CoTeam(name=f"team{i}") for i in range(count)]
+    session.add_all(teams)
+    session.flush()
+    for team in teams:
+        players = [CoPlayer(name=f"{team.name}-p{j}", team_id=team.id) for j in range(members)]
+        session.add_all(players)
+        session.flush()
+        set_attribute(team, "captain_id", players[0].id)
+    session.commit()
+    session.expunge_all()
+
+
+def _all_teams(session: Session) -> list[CoTeam]:
+    return list(session.exec(select(CoTeam).order_by(CoTeam.id)).scalars())

@@ -41,6 +41,7 @@ __all__ = [
     "LinkLoader",
     "Loader",
     "UnbatchedLoadError",
+    "chunk_keys",
     "forbid_unbatched",
     "forget_cached",
     "forget_cached_name",
@@ -51,8 +52,11 @@ __all__ = [
     "register_loader",
 ]
 
-CHUNK_SIZE = 500
-"""Most values in one ``IN`` list. Postgres drivers cap bound parameters at 32,767."""
+CHUNK_SIZE = 30_000
+"""Most bound parameters in one ``IN`` list; a list of composite keys holds fewer keys.
+
+asyncpg and SQLite cap a statement at 32,766 bound parameters, so this leaves room for the rest of the query.
+"""
 
 MISSING = object()
 """What :func:`peek` returns when a relationship has not been loaded."""
@@ -102,9 +106,7 @@ class LinkLoader:
         width = len(info.owner_cols)
         owner_columns = [info.table.c[name] for name in info.owner_cols]
         grouped: dict[tuple[object, ...], list[Any]] = {tuple(state.identity or ()): [] for state in cohort.states}
-        keys = list(grouped)
-        for start in range(0, len(keys), CHUNK_SIZE):
-            chunk = keys[start : start + CHUNK_SIZE]
+        for chunk in _chunks(list(grouped), width=width):
             wanted = [k[0] for k in chunk] if width == 1 else chunk
             owner_in = owner_columns[0].in_(wanted) if width == 1 else tuple_(*owner_columns).in_(wanted)
             query = (
@@ -182,10 +184,9 @@ class FkLoader:
             store(state, relationship.name, found if many else (found[0] if found else None))
 
 
-def _chunks(values: list[Any]) -> Generator[list[Any]]:
-    """Split ``values`` into lists of at most ``CHUNK_SIZE``."""
-    for start in range(0, len(values), CHUNK_SIZE):
-        yield values[start : start + CHUNK_SIZE]
+def chunk_keys(width: int) -> int:
+    """Return how many keys of ``width`` columns fit in one ``IN`` list of at most ``CHUNK_SIZE`` parameters."""
+    return max(CHUNK_SIZE // width, 1)
 
 
 def register_loader(owner: type, name: str, loader: Loader) -> None:
@@ -252,6 +253,47 @@ def forbid_unbatched() -> Generator[None]:
         _forbid_unbatched.reset(token)
 
 
+def forget_cached(session: Session, model: type | None = None) -> None:
+    """Forget the cached relationship values of the session's rows, only those of ``model`` when given.
+
+    Bulk statements (`UPDATE`, `DELETE`) change rows without touching the loaded instances, so
+    the code that runs them calls this to keep the caches from going stale.
+    """
+    for instance in list(session.identity_map.values()):
+        if model is None or isinstance(instance, model):
+            inspect(instance).info.pop(_CACHE_KEY, None)
+
+
+@contextmanager
+def internal_write() -> Generator[None]:
+    """Mark column writes made by the relationship machinery itself, which keeps the caches in step on its own.
+
+    A direct write of a foreign-key column by the caller drops the affected cached values. Inside this block it does not.
+    """
+    token = _internal_write.set(True)
+    try:
+        yield
+    finally:
+        _internal_write.reset(token)
+
+
+def is_internal_write() -> bool:
+    """Return True inside :func:`internal_write`."""
+    return _internal_write.get()
+
+
+def forget_cached_name(state: InstanceState[Any], name: str) -> None:
+    """Forget the cached value of the single relationship ``name`` of ``state``'s instance."""
+    state.info.get(_CACHE_KEY, {}).pop(name, None)
+
+
+def _chunks(values: list[Any], *, width: int = 1) -> Generator[list[Any]]:
+    """Split ``values``, keys of ``width`` columns each, into lists of at most ``CHUNK_SIZE`` bound parameters."""
+    size = chunk_keys(width)
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
 def _find_loader(owner: type, name: str) -> Loader:
     """Return the loader registered for ``name`` on ``owner`` or the nearest base class."""
     for cls in owner.__mro__:
@@ -301,40 +343,6 @@ def _on_load(target: SQLModel, context: Any) -> None:  # noqa: ANN401
     cohort = context.attributes.setdefault((_COHORT_KEY, type(target)), weakref.WeakSet())
     cohort.add(state)
     state.info[_COHORT_KEY] = cohort
-
-
-def forget_cached(session: Session, model: type | None = None) -> None:
-    """Forget the cached relationship values of the session's rows, only those of ``model`` when given.
-
-    Bulk statements (`UPDATE`, `DELETE`) change rows without touching the loaded instances, so
-    the code that runs them calls this to keep the caches from going stale.
-    """
-    for instance in list(session.identity_map.values()):
-        if model is None or isinstance(instance, model):
-            inspect(instance).info.pop(_CACHE_KEY, None)
-
-
-@contextmanager
-def internal_write() -> Generator[None]:
-    """Mark column writes made by the relationship machinery itself, which keeps the caches in step on its own.
-
-    A direct write of a foreign-key column by the caller drops the affected cached values. Inside this block it does not.
-    """
-    token = _internal_write.set(True)
-    try:
-        yield
-    finally:
-        _internal_write.reset(token)
-
-
-def is_internal_write() -> bool:
-    """Return True inside :func:`internal_write`."""
-    return _internal_write.get()
-
-
-def forget_cached_name(state: InstanceState[Any], name: str) -> None:
-    """Forget the cached value of the single relationship ``name`` of ``state``'s instance."""
-    state.info.get(_CACHE_KEY, {}).pop(name, None)
 
 
 def _drop_cache(session: Session) -> None:
