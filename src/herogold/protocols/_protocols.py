@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from typing import Protocol, Self, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
+from herogold.errors import with_group
 from herogold.supports import SupportsDelete, SupportsGet, SupportsSet
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
 
 
 @runtime_checkable
@@ -80,3 +84,17 @@ class NonDataDescriptor[Value, Owner](
     metaclass=NonDataDescriptorMeta,
 ):
     """Non-Data Descriptor: Resolves if __get__ is present WITHOUT __set__ or __delete__."""
+
+
+class Event[**P, Return](Protocol):
+    """An event protocol that allows subscribing and unsubscribing to events."""
+
+    def subscribe(self, consumer: Callable[P, Return]) -> None:
+        """Subscribe a consumer to the event."""
+
+    def unsubscribe(self, consumer: Callable[P, Return]) -> None:
+        """Unsubscribe a consumer from the event."""
+
+    @with_group
+    def notify(self, *args: P.args, **kwargs: P.kwargs) -> Iterable[Return | Exception]:
+        """Notify all subscribed consumers of the event."""
