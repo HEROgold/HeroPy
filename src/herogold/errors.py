@@ -6,10 +6,15 @@ to wrap functions and handle exceptions in a more structured way.
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Any, Protocol, cast, overload
-from warnings import deprecated
 
 from herogold.asynchronous import dual_wraps
+
+if sys.version_info >= (3, 13):
+    from warnings import deprecated
+else:
+    from typing_extensions import deprecated
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Iterable
@@ -81,12 +86,15 @@ def _with_group[**P, T, E: Exception](func: Callable[P, Iterable[T | E]]) -> Cal
 
     return wrapper
 
+
 @deprecated("Use with_exception_group instead. This function will be removed in V8.x.x")
 def with_group[**P, T, E: Exception](func: Callable[P, Iterable[T | E]]) -> Callable[P, Iterable[T] | ExceptionGroup[E]]:
     """Collect exceptions from an iterable of results and raise them as an ExceptionGroup."""
     return _with_group(func)  # ty: ignore[invalid-explicit-return]
 
+
 with_exception_group = _with_group
+
 
 @overload
 def with_exception[**P, T](func: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T | Exception]]: ...
