@@ -54,7 +54,7 @@ repos:
 
       - id: ty-check
         name: ty check
-        entry: uvx ty@0.0.77 check
+        entry: uvx ty@1.4.0 check
         language: system
         types: [python]
         pass_filenames: false

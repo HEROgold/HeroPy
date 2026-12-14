@@ -46,6 +46,7 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "lazy-fix",
+    "ty==1.4.0",
 ]
 test = [
     "aiosqlite>=0.20",
