@@ -17,7 +17,6 @@ from herogold.ansi import (
     strip_ansi,
     supports_ansi,
 )
-from herogold.colors import Regular
 
 ERROR = (Style.Bold, Foreground.Red)
 
@@ -64,7 +63,7 @@ def test_nested_ansi_restores_outer_style() -> None:
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-@pytest.mark.parametrize("code", [ControlCode.Bell, 31, "31", Regular.Red])
+@pytest.mark.parametrize("code", [ControlCode.Bell, 31, "31", "\033[31m"])
 def test_ansi_rejects_values_that_are_not_codes(code: object, enabled: bool) -> None:  # noqa: FBT001
     with pytest.raises(TypeError, match="not an ANSI code"):
         ansi("hello", code, enabled=enabled)
