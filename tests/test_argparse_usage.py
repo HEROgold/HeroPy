@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from herogold.argparse import Actions, Argument
+from herogold.argparse import Actions, Argument, Namespace
 from herogold.argparse.argument import ColorArgumentParser
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -23,6 +23,32 @@ def test_error_usage_matches_help_usage(capsys: pytest.CaptureFixture[str]) -> N
     assert "usage: usage:" not in help_usage
 
 
+@pytest.mark.parametrize("color", [True, False])
+def test_printed_output_is_styled_only_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    color: bool,  # noqa: FBT001
+) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    if color:
+        monkeypatch.setenv("FORCE_COLOR", "1")
+
+    # Root namespaces share one module-level parser, so give this one its own.
+    monkeypatch.setattr("herogold.argparse.argument.parser", ColorArgumentParser(prog="tool"))
+
+    class Root(Namespace):
+        """Root command."""
+
+    for arguments in (["--help"], ["--help-full"], ["--unknown"]):
+        with pytest.raises(SystemExit):
+            Root._parser.parse_args(arguments)
+        captured = capsys.readouterr()
+        output = captured.out + captured.err
+        assert "usage: " in _plain(output)
+        assert ("\033[" in output) is color
+
+
 def test_store_bool_rejects_non_bool_default_factory() -> None:
     """STORE_BOOL must reject factories that do not return a bool, or are not callable."""
     with pytest.raises(ValueError, match="default_factory"):
@@ -34,6 +60,7 @@ def test_store_bool_rejects_non_bool_default_factory() -> None:
 
 def test_explicit_type_wins_over_subscripted_type() -> None:
     """An explicit type_ takes precedence over the type stored via Argument[T]."""
+
     def parse_hex(s: str) -> int:
         return int(s, 16)
 

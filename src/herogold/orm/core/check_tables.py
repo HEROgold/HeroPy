@@ -13,12 +13,9 @@ import sys
 from pathlib import Path
 from types import EllipsisType, NoneType
 
-from .config import DbConfig
+from herogold.ansi import Foreground, ansi
 
-GREEN = "\x1b[32m"
-YELLOW = "\x1b[33m"
-RED = "\x1b[31m"
-RESET = "\x1b[0m"
+from .config import DbConfig
 
 
 class TableCheck:
@@ -120,16 +117,16 @@ def main() -> int:
     any_missing = False
     for name in table_classes:
         if name in all_set:
-            print(f"{GREEN}FOUND: {name}{RESET}")  # noqa: T201
+            print(ansi(f"FOUND: {name}", Foreground.Green))  # noqa: T201
         else:
             any_missing = True
-            print(f"{RED}MISSING: {name}{RESET}")  # noqa: T201
+            print(ansi(f"MISSING: {name}", Foreground.Red))  # noqa: T201
 
     # Also show classes that are in __all__ but not discovered (optional)
     extras = sorted([x for x in all_list if x not in table_classes])
     if extras:
         for _x in extras:
-            print(f"{YELLOW}EXTRA: {_x}{RESET}")  # noqa: T201
+            print(ansi(f"EXTRA: {_x}", Foreground.Yellow))  # noqa: T201
 
     return 1 if any_missing else 0
 
