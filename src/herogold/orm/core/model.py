@@ -83,13 +83,11 @@ class BaseModel(_BaseModel):
     @override
     def _create_record(self, session: Session) -> None:
         self.logger.debug("Creating record: %s", self, extra={"record": self})
-        session = self._get_session(session)
         session.add(self)
 
     @override
     def _update_record(self, session: Session, entry: Self) -> None:
         self.logger.debug("Updating record: %s", self, extra={"record": self})
-        session = self._get_session(session)
         for name, value in self._assignable_fields():
             setattr(entry, name, value)
         entry.updated_at = _current_utc()
@@ -103,7 +101,6 @@ class BaseModel(_BaseModel):
             .with_for_update(),
         ).first():
             known.deleted_at = _current_utc()
-            return
 
 
 
@@ -188,7 +185,6 @@ class DataModel(_BaseModel):
         ).first():
             self.action = Actions.DELETE
             session.add(self)
-            return
 
 def _current_utc() -> datetime:
     return datetime.now(UTC)
