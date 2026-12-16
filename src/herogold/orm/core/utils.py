@@ -11,7 +11,7 @@ from sqlalchemy import Column, ForeignKey, Index, Table, UniqueConstraint, and_,
 from sqlmodel import SQLModel, select
 
 from herogold.log import LoggerMixin
-from herogold.sentinel import create_sentinel
+from herogold.sentinel import _Sentinel
 
 if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
@@ -22,11 +22,11 @@ if TYPE_CHECKING:
     from herogold.orm.core.configure import Placement
     from herogold.orm.core.model import _BaseModel
 
-SELF = create_sentinel()
+SELF: Any = _Sentinel()
 """Sentinel value for self-referential relationships in SQLModel classes."""
 
 
-AUTO = create_sentinel()
+AUTO: Any = _Sentinel()
 """Default of ``inverse=``: find the pair by introspection in ``configure()``."""
 
 T = TypeVar("T", bound=SQLModel)

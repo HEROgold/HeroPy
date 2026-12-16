@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from herogold.sentinel import create_sentinel
+from herogold.sentinel import _Sentinel
 
 if TYPE_CHECKING:
     from herogold.logic.action import Action
     from herogold.logic.predicate import Predicate
 
-DidNotRun = create_sentinel()  # Sentinel value indicating the action did not run
+DidNotRun = _Sentinel()  # Sentinel value indicating the action did not run
 
 
 class Trigger[T, G]:
