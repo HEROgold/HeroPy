@@ -64,6 +64,8 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
 
     query: ClassVar[SelectOfScalar[Self]]
     """Default query for the model, may be overridden by subclasses."""
+    session: ClassVar[Session]
+    """The ORM's own session, used when a call passes none. Assign another one to replace it."""
     natural_key: ClassVar[tuple[str, ...]] = ()
     """Field names that identify a row apart from `id`, used by `Repository.upsert`."""
     logger: ClassVar[logging.Logger] = ModelLogger().logger
@@ -147,10 +149,7 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
 
     @classproperty
     def session(cls: type[Self]) -> Session:  # noqa: N805
-        """Return the ORM's own session, used when a call passes none. Assign another one to replace it.
-
-        It is on the bound engine, or on the one `db_config.ini` describes when none is bound.
-        """
+        """Return the session on the bound engine, or on the one `db_config.ini` describes when none is bound."""
         if session := scopes.bound_session():
             return session
         from .constants import session as config_session  # noqa: PLC0415  # importing it writes db_config.ini
