@@ -41,6 +41,7 @@ __all__ = [
     "LinkLoader",
     "Loader",
     "UnbatchedLoadError",
+    "chunks",
     "forbid_unbatched",
     "forget_cached",
     "forget_cached_name",
@@ -102,7 +103,7 @@ class LinkLoader:
         width = len(info.owner_cols)
         owner_columns = [info.table.c[name] for name in info.owner_cols]
         grouped: dict[tuple[object, ...], list[Any]] = {tuple(state.identity or ()): [] for state in cohort.states}
-        for chunk in _chunks(list(grouped), width):
+        for chunk in chunks(list(grouped), width):
             wanted = [k[0] for k in chunk] if width == 1 else chunk
             owner_in = owner_columns[0].in_(wanted) if width == 1 else tuple_(*owner_columns).in_(wanted)
             query = (
@@ -150,14 +151,14 @@ class FkLoader:
             else:  # expired by a commit: read the whole cohort's keys in one query instead of one refresh per row
                 missing[state.identity[0] if state.identity else None] = state
         keys = list(missing)
-        for chunk in _chunks(keys):
+        for chunk in chunks(keys):
             for key, value in cohort.session.execute(select(owner_pk, column).where(owner_pk.in_(chunk))):
                 values[missing[key]] = value
         target_pk = next(iter(self.target.__table__.primary_key.columns))
         target_attr = self.target.__mapper__.get_property_by_column(target_pk).key
         wanted = list({v for v in values.values() if v is not None})
         found: dict[object, Any] = {}
-        for chunk in _chunks(wanted):
+        for chunk in chunks(wanted):
             query = select(self.target).where(target_pk.in_(chunk), *self.target.default_criteria())
             for row in cohort.session.execute(query).scalars():
                 found[getattr(row, target_attr)] = row
@@ -170,7 +171,7 @@ class FkLoader:
         attr = self.target.__mapper__.get_property_by_column(column).key
         target_pk = next(iter(self.target.__table__.primary_key.columns))
         grouped: dict[object, list[Any]] = {state.identity[0]: [] for state in cohort.states if state.identity}
-        for chunk in _chunks(list(grouped)):
+        for chunk in chunks(list(grouped)):
             query = select(self.target).where(column.in_(chunk), *self.target.default_criteria()).order_by(target_pk)
             for row in cohort.session.execute(query).scalars():
                 grouped[getattr(row, attr)].append(row)
@@ -180,7 +181,7 @@ class FkLoader:
             store(state, relationship.name, found if many else (found[0] if found else None))
 
 
-def _chunks(keys: list[Any], width: int = 1) -> Generator[list[Any]]:
+def chunks(keys: list[Any], width: int = 1) -> Generator[list[Any]]:
     """Split ``keys``, of ``width`` columns each, into lists of at most ``CHUNK_SIZE`` bound parameters."""
     size = CHUNK_SIZE // width
     for start in range(0, len(keys), size):
