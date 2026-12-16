@@ -107,4 +107,16 @@ for result in results:
 - A row without a match is added (`created=True`).
 - Nothing is committed. The caller commits, or the enclosing scope does.
 
+SQLAlchemy starts a new `UPDATE` whenever the next row changed other columns than the row before it, so a large `upsert` can send about one `UPDATE` per row. `batch_updates(session)` makes each flush of that session send one `UPDATE` per model:
+
+```python
+from herogold.orm import batch_updates
+
+with Sales.begin() as sales:
+    batch_updates(sales.session)
+    sales.upsert(scraped)
+```
+
+Every changed row then also writes the columns that only other rows changed, with the values it loaded. If another transaction changed such a column in the meantime, its change is lost, so use this where one writer owns the rows.
+
 `upsert` returns a list of `Upserted(row, created, restored)` in input order.
