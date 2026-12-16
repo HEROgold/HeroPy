@@ -11,7 +11,7 @@ from subprocess import PIPE, Popen
 from textwrap import dedent
 from typing import TYPE_CHECKING, LiteralString, override
 
-from herogold.errors import HerogoldError, with_group, with_known_exception
+from herogold.errors import HerogoldError, with_exception_group, with_known_exception
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
@@ -52,7 +52,7 @@ class CommandRunner:
         """Add a command to the list of commands to run."""
         self.commands.append(command)
 
-    @with_group
+    @with_exception_group
     def run(self) -> Generator[list[bytes] | CommandError, None, None]:
         """Run the commands in a subprocess and check for success.
 
@@ -138,7 +138,7 @@ class MultipleRunner(CommandRunner):
                 self.commands.append(i)
 
     @override
-    @with_group
+    @with_exception_group
     def run(self) -> Generator[CommandError | list[bytes], None, None]:
         """Run the commands in a subprocess and check for success.
 

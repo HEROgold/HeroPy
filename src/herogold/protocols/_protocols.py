@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
-from herogold.errors import with_group
+from herogold.errors import with_exception_group
 from herogold.supports import SupportsDelete, SupportsGet, SupportsSet
 
 if TYPE_CHECKING:
@@ -95,6 +95,6 @@ class Event[**P, Return](Protocol):
     def unsubscribe(self, consumer: Callable[P, Return]) -> None:
         """Unsubscribe a consumer from the event."""
 
-    @with_group
+    @with_exception_group
     def notify(self, *args: P.args, **kwargs: P.kwargs) -> Iterable[Return | Exception]:
         """Notify all subscribed consumers of the event."""
