@@ -51,8 +51,8 @@ __all__ = [
     "register_loader",
 ]
 
-CHUNK_SIZE = 500
-"""Most values in one ``IN`` list. Postgres drivers cap bound parameters at 32,767."""
+CHUNK_SIZE = 30_000
+"""Most bound parameters in one ``IN`` list. asyncpg and SQLite cap a whole statement at about 32,766."""
 
 MISSING = object()
 """What :func:`peek` returns when a relationship has not been loaded."""
@@ -102,9 +102,7 @@ class LinkLoader:
         width = len(info.owner_cols)
         owner_columns = [info.table.c[name] for name in info.owner_cols]
         grouped: dict[tuple[object, ...], list[Any]] = {tuple(state.identity or ()): [] for state in cohort.states}
-        keys = list(grouped)
-        for start in range(0, len(keys), CHUNK_SIZE):
-            chunk = keys[start : start + CHUNK_SIZE]
+        for chunk in _chunks(list(grouped), width):
             wanted = [k[0] for k in chunk] if width == 1 else chunk
             owner_in = owner_columns[0].in_(wanted) if width == 1 else tuple_(*owner_columns).in_(wanted)
             query = (
@@ -182,10 +180,11 @@ class FkLoader:
             store(state, relationship.name, found if many else (found[0] if found else None))
 
 
-def _chunks(values: list[Any]) -> Generator[list[Any]]:
-    """Split ``values`` into lists of at most ``CHUNK_SIZE``."""
-    for start in range(0, len(values), CHUNK_SIZE):
-        yield values[start : start + CHUNK_SIZE]
+def _chunks(keys: list[Any], width: int = 1) -> Generator[list[Any]]:
+    """Split ``keys``, of ``width`` columns each, into lists of at most ``CHUNK_SIZE`` bound parameters."""
+    size = CHUNK_SIZE // width
+    for start in range(0, len(keys), size):
+        yield keys[start : start + size]
 
 
 def register_loader(owner: type, name: str, loader: Loader) -> None:
