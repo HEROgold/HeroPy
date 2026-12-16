@@ -77,7 +77,7 @@ if sys.version_info >= (3, 14):
 
 from .config import log_directory, setup, teardown
 from .formats import BASIC_FORMAT, formatter, message, prefix
-from .handlers import stream_handler
+from .handlers import AnsiStreamHandler, stream_handler
 from .logger_mixin import LoggerMixin
 
 # Library convention: stay silent unless the application configures logging.
@@ -92,6 +92,7 @@ __all__ = [
     "INFO",
     "NOTSET",
     "WARNING",
+    "AnsiStreamHandler",
     "BufferingFormatter",
     "FileHandler",
     "Filter",

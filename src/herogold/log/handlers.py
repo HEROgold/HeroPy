@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from logging import (
+    CRITICAL,
+    ERROR,
     INFO,
+    WARNING,
     FileHandler,
     Handler,
     LogRecord,
     StreamHandler,
 )
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, TextIO, override
+
+from herogold.ansi import Code, Foreground, Style, ansi, supports_ansi
 
 from .formats import formatter
 
@@ -18,7 +23,27 @@ if TYPE_CHECKING:
     from collections.abc import Container
     from io import TextIOWrapper
 
-stream_handler = StreamHandler()
+
+class AnsiStreamHandler(StreamHandler[TextIO]):
+    """A StreamHandler that colors records by level when its stream is a terminal that shows styles."""
+
+    level_styles: ClassVar[tuple[tuple[int, Code], ...]] = (
+        (CRITICAL, (Style.Bold, Foreground.Red)),
+        (ERROR, Foreground.Red),
+        (WARNING, Foreground.Yellow),
+        (INFO, ()),
+    )
+    """The lowest level each style applies to, highest level first."""
+    default_style: ClassVar[Code] = Style.Faint
+    """The style for records below every level in `level_styles`."""
+
+    @override
+    def format(self, record: LogRecord) -> str:
+        style = next((style for level, style in self.level_styles if record.levelno >= level), self.default_style)
+        return ansi(super().format(record), style, enabled=supports_ansi(self.stream))
+
+
+stream_handler = AnsiStreamHandler()
 stream_handler.setFormatter(formatter)
 stream_handler.setLevel(INFO)
 

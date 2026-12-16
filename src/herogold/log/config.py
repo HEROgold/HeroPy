@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from logging import DEBUG, INFO, Formatter, Handler, StreamHandler, getLogger
+from logging import DEBUG, INFO, Formatter, Handler, getLogger
 from pathlib import Path
 from typing import Any
 
 from .formats import formatter as default_formatter
-from .handlers import LazyFileHandler, PerNameFileHandler
+from .handlers import AnsiStreamHandler, LazyFileHandler, PerNameFileHandler
 
 __all__ = [
     "log_directory",
@@ -62,7 +62,7 @@ def setup(
     if per_class_files:
         _installed.append(PerNameFileHandler(path, _class_loggers))
     if stream:
-        stream_handler = StreamHandler()
+        stream_handler = AnsiStreamHandler()
         stream_handler.setLevel(INFO)
         _installed.append(stream_handler)
 
