@@ -15,7 +15,9 @@ from herogold.syntax.generic_class_values import GenericClass, TypeArg
 if TYPE_CHECKING:
     from argparse import _SubParsersAction
 
-from herogold.colors import Bold, colorize
+    from _typeshed import SupportsWrite
+
+from herogold.ansi import Foreground, Style, ansi, strip_ansi, supports_ansi
 from herogold.sentinel import MISSING
 
 # Prefer to use later versions. For typevar support defaults.
@@ -34,7 +36,11 @@ _HELP_FULL_TEXT = "Show this command's help and every nested subcommand's help, 
 
 
 class ColorArgumentParser(ArgumentParser):
-    """ArgumentParser with colored help and error output."""
+    """ArgumentParser with colored help and error output.
+
+    The `format_*` methods always return styled text. The styles are removed on printing when the stream can't
+    show them, because only then is it known whether the text goes to stdout or stderr.
+    """
 
     # Not `usage` (an ArgumentParser constructor attribute): setting that instead makes
     # argparse treat "usage: " as the whole usage string, doubling argparse's own hardcoded
@@ -50,9 +56,15 @@ class ColorArgumentParser(ArgumentParser):
         return type(self)
 
     @override
+    def _print_message(self, message: str, file: SupportsWrite[str] | None = None) -> None:
+        # Every argparse method that prints ends up here.
+        file = file or sys.stderr
+        super()._print_message(message if supports_ansi(file) else strip_ansi(message), file)
+
+    @override
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
-        msg = colorize(Bold.Red, f"error: {message}\n")
+        msg = ansi(f"error: {message}\n", Style.Bold, Foreground.Red, enabled=True)
         self.exit(2, msg)
 
     def regex_flag(self, string: str) -> str:
@@ -88,15 +100,15 @@ class ColorArgumentParser(ArgumentParser):
 
     def format_argument(self, argument: str) -> str:
         """Format an argument."""
-        return colorize(Bold.Blue, argument)
+        return ansi(argument, Style.Bold, Foreground.Blue, enabled=True)
 
     def format_option(self, option: str) -> str:
         """Format an option (e.g. ENVIRONMENT, RETRIES)."""
-        return colorize(Bold.Purple, option)
+        return ansi(option, Style.Bold, Foreground.Purple, enabled=True)
 
     def format_type(self, type_name: str) -> str:
         """Format type names in help text."""
-        return colorize(Bold.Red, type_name)
+        return ansi(type_name, Style.Bold, Foreground.Red, enabled=True)
 
     def format_program(self, program: str) -> str:
         """Format the program name in usage."""
@@ -104,11 +116,11 @@ class ColorArgumentParser(ArgumentParser):
 
     def format_value(self, value: str) -> str:
         """Format argument values in help text."""
-        return colorize(Bold.Yellow, value)
+        return ansi(value, Style.Bold, Foreground.Yellow, enabled=True)
 
     def format_heading(self, heading: str) -> str:
         """Override to colorize section headings."""
-        return colorize(Bold.Green, heading)
+        return ansi(heading, Style.Bold, Foreground.Green, enabled=True)
 
     def format_command(self, command: str) -> str:
         """Format the command part after usage, coloring flags and values precisely."""
@@ -298,7 +310,7 @@ class _HelpFullAction(Action):
         option_string: str | None = None,
     ) -> None:
         """Print the full help tree and exit."""
-        print(self.namespace_cls._render_help_tree())  # noqa: SLF001, T201
+        parser._print_message(f"{self.namespace_cls._render_help_tree()}\n", sys.stdout)  # noqa: SLF001
         parser.exit()
 
 
