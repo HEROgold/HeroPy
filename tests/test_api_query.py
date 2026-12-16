@@ -13,6 +13,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
+from herogold.orm import bound
 from herogold.orm.core.api_model import (
     APIModel,
     Operator,
@@ -51,9 +52,7 @@ def client() -> Iterator[TestClient]:
     # target the same in-memory database (a fresh connection would start empty).
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    original = BaseModel.session
-    BaseModel.session = Session(engine)
-    try:
+    with bound(engine):
         for name, price in [("small box", 5), ("big box", 20), ("crate", 50), ("gone", 99)]:
             Item(name=name, price=price).add()
         # soft-delete one row so it must be excluded from query results
@@ -64,9 +63,6 @@ def client() -> Iterator[TestClient]:
         app = FastAPI()
         app.include_router(router)
         yield TestClient(app)
-    finally:
-        BaseModel.session.close()
-        BaseModel.session = original
 
 
 def test_client_operator_eq(client: TestClient) -> None:

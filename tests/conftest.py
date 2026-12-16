@@ -32,7 +32,6 @@ def session() -> Iterator[Session]:
     # target the same in-memory database (a fresh connection would start empty).
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    original = BaseModel.session
     sess = Session(engine)
     event.listen(sess, "before_flush", _assign_composite_pk_ids)
 
