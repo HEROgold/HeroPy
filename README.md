@@ -4,7 +4,7 @@ A single package containing personal utilities.
 
 ## Fast dispatch
 
-`herogold.dispatch` has a `fast_singledispatch` that is about 1.5x faster than `functools.singledispatch`, and a `fast_multidispatch` for several arguments that is about 3.5x faster than `multimethod.multidispatch` on a repeated call with two arguments. The [dispatch README](src/herogold/dispatch/README.md) has an example and all measurements.
+`herogold.dispatch` has a `singledispatch` that is about 1.5x faster than the one in `functools`, and a `multidispatch` for several arguments that is about 3.5x faster than `multimethod.multidispatch` on a repeated call with two arguments. The [dispatch README](src/herogold/dispatch/README.md) has an example and all measurements.
 
 ## Python 3.15
 

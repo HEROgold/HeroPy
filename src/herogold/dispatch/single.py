@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 from abc import get_cache_token
-from functools import _find_impl, singledispatch, update_wrapper  # ty: ignore
+from functools import _find_impl, update_wrapper  # ty: ignore
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
 
 
 class SingleDispatcher(Protocol):
-    """The function that fast_singledispatch returns."""
+    """The function that singledispatch returns."""
 
     registry: MappingProxyType[Any, Callable[..., Any]]
 
@@ -31,7 +32,7 @@ class SingleDispatcher(Protocol):
         ...
 
 
-def fast_singledispatch(func: Callable[..., Any]) -> SingleDispatcher:  # noqa: C901, PLR0915
+def singledispatch(func: Callable[..., Any]) -> SingleDispatcher:  # noqa: C901, PLR0915
     """Turn `func` into a single-dispatch function, like functools.singledispatch.
 
     This keeps its own registry and cache, and uses the search that functools uses to pick the implementation. A
@@ -48,7 +49,7 @@ def fast_singledispatch(func: Callable[..., Any]) -> SingleDispatcher:  # noqa: 
 
     def overflow() -> None:
         nonlocal functools_dispatch, guarded
-        base = singledispatch(func)
+        base = functools.singledispatch(func)
         for cls, implementation in registry.items():
             base.register(cls, implementation)
         functools_dispatch = base.dispatch
@@ -94,7 +95,7 @@ def fast_singledispatch(func: Callable[..., Any]) -> SingleDispatcher:  # noqa: 
             added: Any = (cls,)
         else:
             # A union or an annotated function. functools validates it and says which classes it stands for.
-            probe = singledispatch(lambda: None)
+            probe = functools.singledispatch(lambda: None)
             result = probe.register(cls, func)
             if func is None and result is not cls:
                 return lambda implementation: register(cls, implementation)

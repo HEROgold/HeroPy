@@ -1,6 +1,6 @@
-"""Run the documented behaviour of functools.singledispatch against fast_singledispatch.
+"""Run the documented behaviour of functools.singledispatch against both singledispatch functions.
 
-Every test runs against both, so a `functools` pass with a `fast` failure is a gap in herogold.dispatch.
+Every test runs against both, so a `functools` pass with a `herogold` failure is a gap in herogold.dispatch.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from herogold.dispatch import fast_singledispatch
+from herogold.dispatch import singledispatch
 from herogold.dispatch._cache import MAX_CACHED, filler
 
 type Dispatch = Callable[[Callable[..., Any]], Any]
@@ -29,7 +29,7 @@ class Child(Base): ...
 class GrandChild(Child): ...
 
 
-@pytest.fixture(params=[functools.singledispatch, fast_singledispatch], ids=["functools", "fast"])
+@pytest.fixture(params=[functools.singledispatch, singledispatch], ids=["functools", "herogold"])
 def dispatch(request: pytest.FixtureRequest) -> Dispatch:
     return request.param
 
@@ -344,13 +344,13 @@ def test_filler_stays_bounded() -> None:
 
 
 def test_late_virtual_subclass_of_an_abc_registered_in_a_union() -> None:
-    """Only for fast_singledispatch. functools misses the late registration."""
+    """Only for singledispatch. functools misses the late registration."""
 
     class Plugin(ABC): ...  # noqa: B024
 
     class Late: ...
 
-    fun = fast_singledispatch(lambda _: "default")
+    fun = singledispatch(lambda _: "default")
     fun.register(Plugin | int)(lambda _: "plugin")
     assert fun(Late()) == "default"
     Plugin.register(Late)

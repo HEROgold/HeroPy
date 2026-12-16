@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from abc import ABC
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import pytest
 
-from herogold.dispatch import MultiDispatcher, fast_multidispatch
+from herogold.dispatch import MultiDispatcher, multidispatch
 
 
 class Base: ...
@@ -18,17 +18,12 @@ class Child(Base): ...
 
 
 @pytest.fixture
-def fun(dispatch: Callable[..., Any]) -> Any:
+def fun() -> Any:
     def combine(a: object, b: object) -> str:
         """Combine two objects."""
         return "default"
 
-    return dispatch(combine)
-
-
-@pytest.fixture
-def dispatch() -> Callable[..., Any]:
-    return fast_multidispatch
+    return multidispatch(combine)
 
 
 # --- calling ---------------------------------------------------------------
@@ -76,14 +71,14 @@ def test_key_error_in_implementation_runs_it_once(fun: Any, *, warm: bool) -> No
 
 
 @pytest.mark.parametrize("count", [1, 2, 3, 4])
-def test_argument_count(dispatch: Callable[..., Any], count: int) -> None:
-    fun = dispatch(lambda *_: "default")
+def test_argument_count(count: int) -> None:
+    fun = multidispatch(lambda *_: "default")
     fun.register(*[int] * count)(lambda *args: len(args))
     assert fun(*range(count)) == count
 
 
-def test_mixed_argument_counts(dispatch: Callable[..., Any]) -> None:
-    fun = dispatch(lambda *_: "default")
+def test_mixed_argument_counts() -> None:
+    fun = multidispatch(lambda *_: "default")
     fun.register(int, int)(lambda _a, _b: "two")
     fun.register(int, int, int)(lambda _a, _b, _c: "three")
     assert [fun(1, 1), fun(1, 1, 1)] == ["two", "three"]
@@ -117,7 +112,7 @@ def test_abc(fun: Any) -> None:
 
 
 def test_no_match_raises_type_error() -> None:
-    fun = fast_multidispatch()
+    fun = multidispatch()
     fun.register(int, int)(lambda _a, _b: "ints")
     with pytest.raises(TypeError, match="No matching dispatch"):
         fun("a", "b")
@@ -126,8 +121,8 @@ def test_no_match_raises_type_error() -> None:
 # --- forms of register -----------------------------------------------------
 
 
-def test_default_as_decorator(dispatch: Callable[..., Any]) -> None:
-    @dispatch
+def test_default_as_decorator() -> None:
+    @multidispatch
     def fun(a: object, b: object) -> str:
         return "default"
 
@@ -175,18 +170,18 @@ def test_more_specific_registration_after_a_call(fun: Any) -> None:
     assert fun(Child(), Child()) == "child"
 
 
-def test_exact_classes_win_over_wider_and_shorter_rules(fast: MultiDispatcher) -> None:
-    fast.register(Base)(lambda *_: "one base")
-    fast.register(Child, Child)(lambda *_: "children")
-    fast.register(Base, Base)(lambda *_: "bases")
-    assert [fast(Child(), Child()), fast(Base(), Child()), fast(Child())] == ["children", "bases", "one base"]
+def test_exact_classes_win_over_wider_and_shorter_rules(variadic: MultiDispatcher) -> None:
+    variadic.register(Base)(lambda *_: "one base")
+    variadic.register(Child, Child)(lambda *_: "children")
+    variadic.register(Base, Base)(lambda *_: "bases")
+    assert [variadic(Child(), Child()), variadic(Base(), Child()), variadic(Child())] == ["children", "bases", "one base"]
 
 
-def test_value_rule_registered_after_an_exact_call(fast: MultiDispatcher) -> None:
-    fast.register(list, int)(lambda *_: "list")
-    assert fast([1], 1) == "list"
-    fast.register(list[int], int)(lambda *_: "list of int")
-    assert [fast([1], 1), fast(["a"], 1)] == ["list of int", "list"]
+def test_value_rule_registered_after_an_exact_call(variadic: MultiDispatcher) -> None:
+    variadic.register(list, int)(lambda *_: "list")
+    assert variadic([1], 1) == "list"
+    variadic.register(list[int], int)(lambda *_: "list of int")
+    assert [variadic([1], 1), variadic(["a"], 1)] == ["list of int", "list"]
 
 
 # --- methods, isolation, metadata ------------------------------------------
@@ -198,8 +193,8 @@ def test_as_a_method(fun: Any) -> None:
     assert owner().combine(1) == "default"
 
 
-def test_dispatchers_do_not_share_implementations(dispatch: Callable[..., Any]) -> None:
-    first, second = dispatch(lambda _a, _b: "default"), dispatch(lambda _a, _b: "default")
+def test_dispatchers_do_not_share_implementations() -> None:
+    first, second = multidispatch(lambda _a, _b: "default"), multidispatch(lambda _a, _b: "default")
     first.register(int, int)(lambda _a, _b: "first")
     assert [first(1, 1), second(1, 1)] == ["first", "default"]
 
@@ -251,71 +246,71 @@ def test_generic_beats_plain_class(fun: Any) -> None:
 
 
 @pytest.fixture
-def fast() -> MultiDispatcher:
-    return fast_multidispatch(lambda *_: "default")
+def variadic() -> MultiDispatcher:
+    return multidispatch(lambda *_: "default")
 
 
-def test_virtual_subclass_registered_after_a_call(fast: MultiDispatcher) -> None:
+def test_virtual_subclass_registered_after_a_call(variadic: MultiDispatcher) -> None:
     class Plugin(ABC): ...  # noqa: B024
 
     class Late: ...
 
-    fast.register(Plugin, Plugin)(lambda _a, _b: "plugin")
-    assert fast(Late(), Late()) == "default"
+    variadic.register(Plugin, Plugin)(lambda _a, _b: "plugin")
+    assert variadic(Late(), Late()) == "default"
     Plugin.register(Late)
-    assert fast(Late(), Late()) == "plugin"
+    assert variadic(Late(), Late()) == "plugin"
 
 
-def test_none(fast: MultiDispatcher) -> None:
-    fast.register(None, int)(lambda _a, _b: "none")
-    assert [fast(None, 1), fast(1, 1)] == ["none", "default"]
+def test_none(variadic: MultiDispatcher) -> None:
+    variadic.register(None, int)(lambda _a, _b: "none")
+    assert [variadic(None, 1), variadic(1, 1)] == ["none", "default"]
 
 
-def test_annotated_default_value_is_optional(fast: MultiDispatcher) -> None:
-    @fast.register
+def test_annotated_default_value_is_optional(variadic: MultiDispatcher) -> None:
+    @variadic.register
     def _(a: int, b: int = 0) -> tuple[int, int]:
         return a, b
 
-    assert [fast(1), fast(1, 2), fast("a")] == [(1, 0), (1, 2), "default"]
+    assert [variadic(1), variadic(1, 2), variadic("a")] == [(1, 0), (1, 2), "default"]
 
 
-def test_nested_generic_specificity(fast: MultiDispatcher) -> None:
-    fast.register(Sequence[int])(lambda _: "sequence of int")
-    fast.register(tuple[int, ...])(lambda _: "ints")
-    fast.register(tuple[int, int])(lambda _: "pair")
-    assert [fast([1]), fast((1,)), fast((1, 2))] == ["sequence of int", "ints", "pair"]
+def test_nested_generic_specificity(variadic: MultiDispatcher) -> None:
+    variadic.register(Sequence[int])(lambda _: "sequence of int")
+    variadic.register(tuple[int, ...])(lambda _: "ints")
+    variadic.register(tuple[int, int])(lambda _: "pair")
+    assert [variadic([1]), variadic((1,)), variadic((1, 2))] == ["sequence of int", "ints", "pair"]
 
 
 @pytest.mark.parametrize("bad", [42, "int", Iterator[int], type[int]], ids=repr)
-def test_invalid_type_is_rejected(fast: MultiDispatcher, bad: object) -> None:
+def test_invalid_type_is_rejected(variadic: MultiDispatcher, bad: object) -> None:
     with pytest.raises(TypeError, match="Cannot dispatch on"):
-        fast.register(bad, int)
+        variadic.register(bad, int)
 
 
-def test_register_without_types_is_rejected(fast: MultiDispatcher) -> None:
+def test_register_without_types_is_rejected(variadic: MultiDispatcher) -> None:
     with pytest.raises(TypeError):
-        fast.register()
+        variadic.register()
     with pytest.raises(TypeError):
-        fast.register(lambda _a, _b: None)
+        variadic.register(lambda _a, _b: None)
 
 
 @pytest.mark.parametrize("order", [1, -1], ids=["general-first", "specific-first"])
-def test_overlapping_generics_pick_the_most_specific(fast: MultiDispatcher, order: int) -> None:
+def test_overlapping_generics_pick_the_most_specific(variadic: MultiDispatcher, order: int) -> None:
     for cls in (object, Base, Child)[::order]:
-        fast.register(list[cls])(lambda _, name=cls.__name__: name)
-    assert [fast([Child()]), fast([Base()]), fast([1])] == ["Child", "Base", "object"]
+        variadic.register(list[cls])(lambda _, name=cls.__name__: name)
+    assert [variadic([Child()]), variadic([Base()]), variadic([1])] == ["Child", "Base", "object"]
 
 
-def test_ambiguous_generics_raise(fast: MultiDispatcher) -> None:
-    fast.register(list[Base], list[Child])(lambda _a, _b: "base child")
-    fast.register(list[Child], list[Base])(lambda _a, _b: "child base")
-    assert fast([Base()], [Child()]) == "base child"
+def test_ambiguous_generics_raise(variadic: MultiDispatcher) -> None:
+    variadic.register(list[Base], list[Child])(lambda _a, _b: "base child")
+    variadic.register(list[Child], list[Base])(lambda _a, _b: "child base")
+    assert variadic([Base()], [Child()]) == "base child"
     with pytest.raises(TypeError, match="Ambiguous"):
-        fast([Child()], [Child()])
+        variadic([Child()], [Child()])
 
 
 def test_no_generic_match_without_default_raises() -> None:
-    fun = fast_multidispatch()
+    fun = multidispatch()
     fun.register(list[int])(lambda _: "ints")
     with pytest.raises(TypeError, match="No matching dispatch"):
         fun(["a"])
@@ -326,7 +321,7 @@ def test_late_virtual_subclass_inside_a_generic() -> None:
 
     class Late: ...
 
-    fun = fast_multidispatch(lambda *_: "default")
+    fun = multidispatch(lambda *_: "default")
     fun.register(list[Plugin])(lambda _: "plugins")
     assert fun([Late()]) == "default"
     Plugin.register(Late)

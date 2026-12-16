@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import random
 from abc import ABC
-from functools import singledispatch
 from typing import Any
 
 import pytest
 
-from herogold.dispatch import fast_multidispatch, fast_singledispatch
+from herogold.dispatch import multidispatch, singledispatch
 
 
 def random_classes(rng: random.Random) -> list[type]:
@@ -36,7 +36,7 @@ def outcome(fun: Any, *args: object) -> object:
 def test_single_matches_functools(seed: int) -> None:
     rng = random.Random(seed)  # noqa: S311
     classes = random_classes(rng)
-    pair = [make(lambda _: "default") for make in (singledispatch, fast_singledispatch)]
+    pair = [make(lambda _: "default") for make in (functools.singledispatch, singledispatch)]
     for step in range(60):
         action = rng.random()
         if action < 0.15:
@@ -75,7 +75,7 @@ def test_multi_matches_a_brute_force_search(seed: int) -> None:
     classes = random_classes(rng)
     # Without ABCs, rules are found through an index by first class, so test both.
     usable = classes if seed % 2 == 0 else [cls for cls in classes if type(cls) is type]
-    fun = fast_multidispatch(lambda *_: "default")
+    fun = multidispatch(lambda *_: "default")
     rules: dict[tuple[type, ...], int] = {}
     for step in range(80):
         if rng.random() < 0.2:
