@@ -6,7 +6,7 @@ circular dependency.
 """
 from __future__ import annotations
 
-from sys import getsizeof
+import json
 
 from herogold.errors import HerogoldError, with_known_exception
 
@@ -24,11 +24,12 @@ class OutOfSpaceError(HerogoldError, ValueError):
 
 @with_known_exception(OutOfSpaceError)
 def validate_size(item: object, size_limit: int = DEFAULT_SIZE_LIMIT) -> None:
-    """Validate that the size of the custom data does not exceed the limit.
+    """Validate that the custom data, serialised as JSON, does not exceed the limit in bytes.
 
     Returns an :class:`OutOfSpaceError` instead of raising it (see
     :func:`herogold.errors.with_known_exception`); callers must inspect the
     return value and decide how to react to an overflow.
     """
-    if getsizeof(item) > size_limit:
-        raise OutOfSpaceError(getsizeof(item), size_limit)
+    size = len(json.dumps(item))  # escapes non-ASCII, so one character is one byte
+    if size > size_limit:
+        raise OutOfSpaceError(size, size_limit)
