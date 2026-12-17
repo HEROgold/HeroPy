@@ -105,14 +105,14 @@ A many-valued relationship follows the column of its paired single-valued side. 
 
 ## Loading
 
-Rows that one `SELECT` returns form a cohort. The first read of a relationship on any member loads it for every member of the cohort that is still in memory, with one `IN` query per 500 rows.
+Rows that one `SELECT` returns form a cohort. The first read of a relationship on any member loads it for every member of the cohort that is still in memory, with one `IN` query per 30,000 bound parameters.
 
 ```python
 teams = session.exec(select(Team)).all()
 names = {team.name: [p.name for p in team.players] for team in teams}  # 1 statement for all teams
 ```
 
-Reading `team.players` for 3 teams and for 300 teams runs the same number of statements, up to 500 teams per chunk. Loaded values are cached on the instances and dropped on commit and rollback.
+Reading `team.players` for 3 teams and for 300 teams runs the same number of statements. Loaded values are cached on the instances and dropped on commit and rollback.
 
 ### Counting statements in tests
 
