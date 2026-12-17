@@ -22,6 +22,8 @@ Pinning `column=` on a column that already exists as a plain column attaches a f
 
 The old form, `Relationship(Target)`, now behaves like `custom_data`. Assigning it on a row in your session no longer commits, one query loads it for every row of a result, `= None` removes the link, and a soft-deleted target reads as `None` where it used to be returned. The `batched` argument is gone, because every relationship is batched. See [custom_data](relationships.md#custom_data).
 
+The byte budget of `custom_data` now applies to every write, and not only to the API layer. Code that stored more than 10 KB gets an `OutOfSpaceError`: raise `custom_data_size_limit` on the model. Changes inside `custom_data.data`, such as `data["tags"].append("ripe")`, used to be lost and are now saved.
+
 Run `configure()` before `create_all` and before Alembic reads the metadata. Add it to `env.py`.
 
 ## Unchanged

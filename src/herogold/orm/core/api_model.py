@@ -12,7 +12,7 @@ from sqlmodel import Field, SQLModel, col, select
 
 from herogold.imports import ExtraImportContext
 from herogold.orm.core.model import CustomData
-from herogold.orm.custom_data import DEFAULT_SIZE_LIMIT, OutOfSpaceError, validate_size
+from herogold.orm.custom_data import OutOfSpaceError, size_limit_of, validate_size
 from herogold.orm.scopes import reading
 from herogold.protocols import Filterable, Sortable
 
@@ -223,8 +223,7 @@ class CustomDataContainer[T: _BaseModel]:
         """Validate the size of ``data`` against the model's custom data size limit."""
         if not self._data:
             return
-        limit = getattr(self.item, "custom_data_size_limit", DEFAULT_SIZE_LIMIT)
-        if isinstance(err := validate_size(self._data, limit), OutOfSpaceError):
+        if isinstance(err := validate_size(self._data, size_limit_of(self.item)), OutOfSpaceError):
             raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(err))
 
     def set(self) -> None:

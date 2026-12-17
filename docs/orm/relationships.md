@@ -186,3 +186,37 @@ Every original-form relationship, `Relationship(Target)`, behaves the same way:
 - `CustomData` itself has no `custom_data` link table.
 
 The private structure `_BaseModel.__dict__["custom_data"]._links[type(row)]` is unchanged.
+
+### Changing custom data
+
+You can assign a new `CustomData`, or change the data in place at any depth:
+
+```python
+with orm_session():
+    item = Sale.get(1)
+    item.custom_data = CustomData(data={"tags": []})
+    item.custom_data.data["tags"].append("ripe")
+```
+
+The scope saves both. When the row is in no session, save an in-place change with `item.custom_data.update()`.
+
+Two changes are lost without an error:
+
+- A change after nothing holds the item or its `CustomData` row any more. SQLAlchemy forgets rows that no variable refers to, so keep `item` in a variable, and read `item.custom_data` again after a commit.
+- A change to a dict or list you put in. The data holds a copy of it, so change `item.custom_data.data["tags"]` and not your own `tags` list.
+
+### The byte budget
+
+Custom data may take up 10 KB per row, measured as JSON. Set `custom_data_size_limit` on a model to change that:
+
+```python
+class Sale(BaseModel, table=True):
+    custom_data_size_limit: ClassVar[int] = 50_000
+```
+
+Going over it raises `OutOfSpaceError`, from `herogold.orm.custom_data`. When that happens depends on how you change the data:
+
+- Assigning `item.custom_data = ...` raises at once, before anything is written. A scope stays usable.
+- Changing the data of a linked row raises when the change is sent to the database, at the next flush or commit. That is a failed write, so it [fails the whole scope](sessions.md#when-a-write-fails-inside-a-scope).
+
+A `CustomData` row you load directly, such as `CustomData.get(1)`, is not checked, because the ORM does not know which model's budget applies. Data that is already over the budget can still be read.

@@ -1,6 +1,6 @@
 """Helpers for the ``CustomData`` extra-data table.
 
-The persisted ``CustomData`` table itself lives in :mod:`herogold.orm.model`;
+The persisted ``CustomData`` table itself lives in :mod:`herogold.orm.core.custom_data`;
 this module only holds the size-limit helpers so they can be imported without a
 circular dependency.
 """
@@ -20,6 +20,11 @@ class OutOfSpaceError(HerogoldError, ValueError):
     def __init__(self, size: int, limit: int) -> None:
         """Initialize the OutOfSpaceError with the size and limit."""
         super().__init__(f"Custom data of size {size} exceeds limit of {limit} bytes.")
+
+
+def size_limit_of(owner: object) -> int:
+    """Return the byte budget of ``owner``'s custom data: its ``custom_data_size_limit``, or the default."""
+    return getattr(owner, "custom_data_size_limit", DEFAULT_SIZE_LIMIT)
 
 
 @with_known_exception(OutOfSpaceError)

@@ -18,7 +18,7 @@ from sqlalchemy.schema import Index
 from sqlmodel import Field, Session, col, select
 
 from herogold.orm.core.base_model import _BaseModel
-from herogold.orm.core.custom_data import CustomData
+from herogold.orm.core.custom_data import CustomData, CustomDataRelationship  # noqa: F401  # CustomData is imported from here
 from herogold.orm.core.utils import Relationship
 
 from .errors import AlreadyExistsError, NotFoundError
@@ -108,7 +108,7 @@ class BaseModel(_BaseModel):
 # (CustomData) exists. Placed here rather than in the _BaseModel body because it
 # points at a subclass; CustomData was built above, so it never gains its own
 # ``custom_data`` link table (it stays a leaf).
-_custom_data = Relationship(CustomData)
+_custom_data = CustomDataRelationship()
 _custom_data.__set_name__(_BaseModel, "custom_data")
 _BaseModel.custom_data = _custom_data
 
