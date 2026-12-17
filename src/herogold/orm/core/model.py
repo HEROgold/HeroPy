@@ -18,7 +18,7 @@ from sqlalchemy.schema import Index
 from sqlmodel import Field, Session, col, select
 
 from herogold.orm.core.base_model import _BaseModel
-from herogold.orm.core.custom_data import CustomData
+from herogold.orm.core.custom_data import CustomData, CustomDataRelationship  # noqa: F401  # CustomData is imported from here
 from herogold.orm.core.utils import Relationship
 
 from .errors import AlreadyExistsError, NotFoundError
@@ -83,39 +83,32 @@ class BaseModel(_BaseModel):
     @override
     def _create_record(self, session: Session) -> None:
         self.logger.debug("Creating record: %s", self, extra={"record": self})
-        session = self._get_session(session)
         session.add(self)
-        session.commit()
 
     @override
     def _update_record(self, session: Session, entry: Self) -> None:
         self.logger.debug("Updating record: %s", self, extra={"record": self})
-        session = self._get_session(session)
         for name, value in self._assignable_fields():
             setattr(entry, name, value)
         entry.updated_at = _current_utc()
         session.add(entry)
-        session.commit()
 
     @override
     def _delete_record(self, session: Session) -> None:
-        if known := session.exec(
+        if known := session.scalars(
             select(self.__class__)
             .where(self.__class__.id == self.id)
             .with_for_update(),
         ).first():
             known.deleted_at = _current_utc()
-            session.commit()
-            return
 
 
 
 # Attach the shared ``custom_data`` relationship to the base now that its target
 # (CustomData) exists. Placed here rather than in the _BaseModel body because it
 # points at a subclass; CustomData was built above, so it never gains its own
-# ``custom_data`` link table (it stays a leaf). ``batched=True`` keeps the per-model
-# ``<table>_custom_data`` link tables and their columns, and reads through the cohort loader.
-_custom_data = Relationship(CustomData, batched=True)
+# ``custom_data`` link table (it stays a leaf).
+_custom_data = CustomDataRelationship()
 _custom_data.__set_name__(_BaseModel, "custom_data")
 _BaseModel.custom_data = _custom_data
 
@@ -161,10 +154,10 @@ class DataModel(_BaseModel):
     )
 
     @override
-    def _validate_existing_record(self) -> None:
+    def _validate_existing_record(self, session: Session) -> None:
         """Check if a record with the same id and timestamp already exists."""
         with contextlib.suppress(NotFoundError):
-            if self.id and self.get(self.id, session=self._get_session()):
+            if self.id and self.get(self.id, session):
                 msg = f"Record with {self.__class__.__name__}.id={self.id} already exists."
                 raise AlreadyExistsError(msg)
 
@@ -173,7 +166,6 @@ class DataModel(_BaseModel):
         self.logger.debug("Creating record: %s", self, extra={"record": self})
         self.action = Actions.CREATE
         session.add(self)
-        session.commit()
 
     @override
     def _update_record(self, session: Session, entry: Self) -> None:
@@ -182,19 +174,16 @@ class DataModel(_BaseModel):
         for name, value in self._assignable_fields():
             setattr(entry, name, value)
         session.add(self)
-        session.commit()
 
     @override
     def _delete_record(self, session: Session) -> None:
         self.action = Actions.DELETE
-        if _entry := session.exec(
+        if _entry := session.scalars(
             select(self.__class__)
             .where(self.__class__.id == self.id),
         ).first():
             self.action = Actions.DELETE
             session.add(self)
-            session.commit()
-            return
 
 def _current_utc() -> datetime:
     return datetime.now(UTC)

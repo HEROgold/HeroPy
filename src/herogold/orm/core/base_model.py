@@ -6,15 +6,16 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar, Self, Unpack, override
 
 from sqlalchemy import BigInteger, ScalarResult, func
+from sqlalchemy import inspect as sa_inspect
 from sqlmodel import Field, Session, Table, col, select
 from sqlmodel import SQLModel as BaseSQLModel
 
 from herogold.log import LoggerMixin
 from herogold.orm.core.utils import ModelMeta, Relationship
+from herogold.orm.scopes import reading, writing
 from herogold.typing.check import contains_sub_type
 from herogold.typing.classproperty import classproperty
 
-from .constants import session as db_session
 from .errors import AlreadyExistsError, NotFoundError
 
 if TYPE_CHECKING:
@@ -64,12 +65,9 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
 
     query: ClassVar[SelectOfScalar[Self]]
     """Default query for the model, may be overridden by subclasses."""
-    session: ClassVar[Session] = db_session
     natural_key: ClassVar[tuple[str, ...]] = ()
     """Field names that identify a row apart from `id`, used by `Repository.upsert`."""
     logger: ClassVar[logging.Logger] = ModelLogger().logger
-    __count: ClassVar[int | None] = None
-    """Cached count of records. avoiding excessive queries."""
 
     def __init_subclass__(cls, **kwargs: Unpack[ConfigDict]) -> None:
         """Register subclass in models set."""
@@ -112,22 +110,28 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
     def add(self, session: Session | None = None) -> None:
         """Add a record to Database."""
         self.logger.debug("Adding record: %s", self, extra={"record": self})
-        self._validate_existing_record()
-        self._create_record(self._get_session(session))
+        with writing(session, self) as writer:
+            self._validate_existing_record(writer)
+            self._create_record(writer)
 
     def update(self, session: Session | None = None) -> None:
         """Create or update a record in Database.
 
         If the record already exists (has an id), it will be updated.
         If the record does not exist (no id), it will be created.
+
+        A row that was loaded from the database saves the fields you changed. A row you made yourself with an existing id
+        saves the fields that are not None.
         """
         self.logger.debug("Record update requested: %s", self, extra={"record": self})
-        session = self._get_session(session)
-        if known := session.exec(
-            select(self.__class__).where(self.__class__.id == self.id).with_for_update(),
-        ).first():
-            return self._update_record(session, known)
-        return self._create_record(session)
+        with writing(session, self) as writer:
+            row = self._attached_to(writer)
+            if known := writer.scalars(
+                select(self.__class__).where(self.__class__.id == self.id).with_for_update(),
+            ).first():
+                row._update_record(writer, known)  # noqa: SLF001  # the same class
+            else:
+                row._create_record(writer)  # noqa: SLF001  # the same class
 
     def delete(self, session: Session | None = None) -> None:
         """Delete a record from Database."""
@@ -135,7 +139,8 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
         if self.id is None:
             msg = f"Record with {self.__class__.__name__}.id={self.id} not found for deletion."
             raise NotFoundError(msg)
-        self._delete_record(self._get_session(session))
+        with writing(session, self) as writer:
+            self._attached_to(writer)._delete_record(writer)  # noqa: SLF001  # the same class
 
     @classmethod
     def default_criteria(cls) -> list[ColumnElement[bool]]:
@@ -152,25 +157,22 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
         return select(cls).where(*cls.default_criteria())
 
     @classmethod
-    def count(cls) -> int:
+    def count(cls, session: Session | None = None) -> int:
         """Return the total count of records in the model."""
-        if not cls.__count or cls.session.identity_map.check_modified():
-            cls.__count = cls.session.exec(
-                select(func.count(col(cls.id))).where(*cls.default_criteria()),
-            ).one()
-        return cls.__count
+        with reading(session) as reader:
+            return reader.scalars(select(func.count(col(cls.id))).where(*cls.default_criteria())).one()
 
     @classmethod
     def get(cls, id_: int, session: Session | None = None, *, with_for_update: bool = False) -> Self:
         """Get a record from Database."""
         cls.logger.debug("Getting record: %s", id_, extra={"id": id_})
-        session = cls._get_session(session)
-
         query = select(cls).where(cls.id == id_)
         if with_for_update:
             query = query.with_for_update()
 
-        if known := session.exec(query).first():
+        with reading(session) as reader:
+            known = reader.scalars(query).first()
+        if known:
             return known
         msg = f"Record with {cls.__name__}.id={id_} not found."
         raise NotFoundError(msg)
@@ -179,8 +181,8 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
     def get_all(cls, session: Session | None = None) -> Sequence[Self]:
         """Get all records from Database."""
         cls.logger.debug("Getting all records: %s", cls.__name__, extra={"class": cls.__name__})
-        session = cls._get_session(session)
-        return session.exec(select(cls)).all()
+        with reading(session) as reader:
+            return reader.scalars(select(cls)).all()
 
     @classmethod
     def from_[T](cls, column: Mapped[T], value: T, session: Session | None = None) -> ScalarResult[Self]:
@@ -192,14 +194,33 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
             value,
             extra={"class": cls.__name__, "column": column, "value": value},
         )
-        session = cls._get_session(session)
-        return session.exec(select(cls).where(column == value))
+        with reading(session) as reader:
+            # freeze() loads every row now, so the result can be read after the session has closed
+            return reader.execute(select(cls).where(column == value)).freeze()().scalars()  # ty: ignore[deprecated]
 
-    def _validate_existing_record(self) -> None:
+    def _validate_existing_record(self, session: Session) -> None:  # noqa: ARG002  # DataModel looks the record up
         """Check if a record of this item already exists."""
         if self.id is not None:
             msg = f"Record with {self.__class__.__name__}.id={self.id} already exists."
             raise AlreadyExistsError(msg)
+
+    def _attached_to(self, session: Session) -> Self:
+        """Return the row to write in ``session``: this one, put back in a session if the one it was loaded in has closed.
+
+        A session holds each row once. If it already holds this row as another object, that object gets this one's
+        changes and is returned.
+        """
+        state = sa_inspect(self)
+        if not state.detached:
+            return self
+        held = session.identity_map.get(state.key)
+        if held is None:
+            session.add(self)
+            return self
+        for attribute in state.attrs:
+            if attribute.history.has_changes():
+                setattr(held, attribute.key, attribute.value)
+        return held
 
     def _assignable_fields(self) -> Iterator[tuple[str, Any]]:
         """Yield ``(name, value)`` for every field whose value may be copied onto the stored record.
@@ -228,9 +249,3 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
     @abstractmethod
     def _delete_record(self, session: Session) -> None:
         """Delete the record in the database with the current instance's values."""
-
-    @classmethod
-    def _get_session(cls, session: Session | None = None) -> Session:
-        """Get the usable session, either the provided one or the default."""
-        cls.logger.debug("Getting session: %s", session, extra={"session": session})
-        return session or cls.session

@@ -17,7 +17,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from herogold.orm.core.model import BaseModel, _BaseModel  # noqa: E402
+from herogold.orm.scopes import orm_session  # noqa: E402
 
 # t-strings are a syntax error before 3.14, so the module cannot even be collected.
 collect_ignore = [] if sys.version_info >= (3, 14) else ["test_314_loggers.py"]
@@ -32,24 +32,11 @@ def session() -> Iterator[Session]:
     # target the same in-memory database (a fresh connection would start empty).
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    original = BaseModel.session
-    sess = Session(engine)
-    event.listen(sess, "before_flush", _assign_composite_pk_ids)
-
-    originals = {cls: cls.__dict__.get("session") for cls in (_BaseModel, BaseModel)}
-    for cls in (_BaseModel, BaseModel):
-        cls.session = sess
-    try:
+    with orm_session(engine) as sess:  # model calls without a session join this scope
+        event.listen(sess, "before_flush", _assign_composite_pk_ids)
         yield sess
-    finally:
-        event.remove(sess, "before_flush", _assign_composite_pk_ids)
-        sess.close()
-        for cls, original in originals.items():
-            if original is None:
-                delattr(cls, "session")
-            else:
-                cls.session = original
-        engine.dispose()
+        sess.rollback()
+    engine.dispose()
 
 
 def _assign_composite_pk_ids(session: Session, _flush_context: object, _instances: object) -> None:

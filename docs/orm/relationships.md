@@ -105,14 +105,14 @@ A many-valued relationship follows the column of its paired single-valued side. 
 
 ## Loading
 
-Rows that one `SELECT` returns form a cohort. The first read of a relationship on any member loads it for every member of the cohort that is still in memory, with one `IN` query per 500 rows.
+Rows that one `SELECT` returns form a cohort. The first read of a relationship on any member loads it for every member of the cohort that is still in memory, with one `IN` query per 30,000 bound parameters.
 
 ```python
 teams = session.exec(select(Team)).all()
 names = {team.name: [p.name for p in team.players] for team in teams}  # 1 statement for all teams
 ```
 
-Reading `team.players` for 3 teams and for 300 teams runs the same number of statements, up to 500 teams per chunk. Loaded values are cached on the instances and dropped on commit and rollback.
+Reading `team.players` for 3 teams and for 300 teams runs the same number of statements. Loaded values are cached on the instances and dropped on commit and rollback.
 
 ### Counting statements in tests
 
@@ -173,12 +173,50 @@ A change that only touches a link table, such as `post.tags.append(tag)` on a se
 
 ## custom_data
 
-Every model has a `custom_data` attribute that links to one `CustomData` row. It is declared once on the base class with the original form, `Relationship(CustomData, batched=True)`, so `configure()` does not place it. `ModelMeta` builds the per-model link table `<table>_custom_data` when each model class is created, with the same name and columns as before (`<table>_<pk>` and `custom_data_id`). Existing databases need no migration.
+Every model has a `custom_data` attribute that links to one `CustomData` row. It is declared once on the base class with the original form, `Relationship(CustomData)`, so `configure()` does not place it. `ModelMeta` builds the per-model link table `<table>_custom_data` when each model class is created, with the same name and columns as before (`<table>_<pk>` and `custom_data_id`). Existing databases need no migration.
 
-`batched=True` changes how the attribute behaves, not where it is stored.
+Every original-form relationship, `Relationship(Target)`, behaves the same way:
 
 - A read goes through the cohort loader. `row.custom_data` for one row and for 50 rows from the same query costs one extra statement.
-- A write (`row.custom_data = data`, `del row.custom_data`) runs on the owner's session and never commits. It joins the caller's transaction, and a rollback discards it. If the owner is in no session, HeroPy's class-level session is used.
+- A write (`row.custom_data = data`, `del row.custom_data`) runs on the owner's session and does not commit it. It joins the caller's transaction, and a rollback discards it. If the owner is in no session, the write joins the open scope, or opens a session and commits it when there is none. See [Which session a model call uses](sessions.md).
+- Assigning `None` or using `del` removes the link and keeps the target row.
+- The value is cached on the row until a commit, a rollback or a refresh. On a row that is in no session it stays cached.
+- A target that is soft-deleted reads as `None`.
+- A row you made yourself and did not save reads as `None`, even when you gave it an existing id.
 - `CustomData` itself has no `custom_data` link table.
 
-`batched` is available on any original-form relationship. It is off by default, so the other original-form relationships keep their old behaviour. The private structure `_BaseModel.__dict__["custom_data"]._links[type(row)]` is unchanged.
+The private structure `_BaseModel.__dict__["custom_data"]._links[type(row)]` is unchanged.
+
+### Changing custom data
+
+You can assign a new `CustomData`, or change the data in place at any depth:
+
+```python
+with orm_session():
+    item = Sale.get(1)
+    item.custom_data = CustomData(data={"tags": []})
+    item.custom_data.data["tags"].append("ripe")
+```
+
+The scope saves both. When the row is in no session, save an in-place change with `item.custom_data.update()`.
+
+Two changes are lost without an error:
+
+- A change after nothing holds the item or its `CustomData` row any more. SQLAlchemy forgets rows that no variable refers to, so keep `item` in a variable, and read `item.custom_data` again after a commit.
+- A change to a dict or list you put in. The data holds a copy of it, so change `item.custom_data.data["tags"]` and not your own `tags` list.
+
+### The byte budget
+
+Custom data may take up 10 KB per row, measured as JSON. Set `custom_data_size_limit` on a model to change that:
+
+```python
+class Sale(BaseModel, table=True):
+    custom_data_size_limit: ClassVar[int] = 50_000
+```
+
+Going over it raises `OutOfSpaceError`, from `herogold.orm.custom_data`. When that happens depends on how you change the data:
+
+- Assigning `item.custom_data = ...` raises at once, before anything is written. A scope stays usable.
+- Changing the data of a linked row raises when the change is sent to the database, at the next flush or commit. That is a failed write, so it [fails the whole scope](sessions.md#when-a-write-fails-inside-a-scope).
+
+A `CustomData` row you load directly, such as `CustomData.get(1)`, is not checked, because the ORM does not know which model's budget applies. Data that is already over the budget can still be read.

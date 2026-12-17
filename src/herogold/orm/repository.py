@@ -451,10 +451,8 @@ class Repository[T: BaseModel]:
         if not keys:
             return {}
         columns = [col(getattr(self.model, name)) for name in names]
-        size = max(loading.CHUNK_SIZE // len(columns), 1)  # bound parameters per IN list stay under the driver limit
         found: dict[Any, T] = {}
-        for start in range(0, len(keys), size):
-            chunk = keys[start : start + size]
+        for chunk in loading.chunks(keys, len(columns)):
             match = columns[0].in_(chunk) if len(columns) == 1 else sa.tuple_(*columns).in_(chunk)
             found.update(self.qs().with_deleted().where(match).in_bulk(names[0] if len(names) == 1 else names))
         return found

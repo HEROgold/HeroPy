@@ -8,9 +8,10 @@ import types
 from typing import TYPE_CHECKING, Any, ForwardRef, NamedTuple, Self, TypeVar, Union, cast, get_args, get_origin, overload
 
 from sqlalchemy import Column, ForeignKey, Index, Table, UniqueConstraint, and_, inspect
-from sqlmodel import SQLModel, select
+from sqlmodel import SQLModel
 
 from herogold.log import LoggerMixin
+from herogold.orm.scopes import writing
 from herogold.sentinel import _Sentinel
 
 if TYPE_CHECKING:
@@ -106,7 +107,6 @@ class Relationship[T](LoggerMixin):
         @overload
         def __new__[M: _BaseModel](
             cls, related_model: type[M], *, optional: bool = ..., inverse: object = ..., column: object = ...,
-            batched: bool = ...,
         ) -> _LegacyRelationship[M]: ...
         @overload
         def __new__(cls, *, optional: bool = ..., inverse: object = ..., column: object = ...) -> Self: ...
@@ -120,7 +120,6 @@ class Relationship[T](LoggerMixin):
         optional: bool = True,
         inverse: object = AUTO,
         column: object = None,
-        batched: bool = False,
     ) -> None:
         """Initialise the descriptor.
 
@@ -132,12 +131,7 @@ class Relationship[T](LoggerMixin):
         ``inverse`` is a relationship (or a lambda returning one) to pair with, or ``None`` to
         opt out of pairing. ``column`` is the foreign-key column name, or a lambda returning the
         mapped column, that a single-valued relationship stores.
-
-        ``batched`` applies to the original form only. It keeps the per-model link table that
-        :class:`ModelMeta` builds, but reads through the cohort loader (one query for every row that
-        one query returned) and writes on the owner's session without committing.
         """
-        self.batched = batched
         self.inverse = inverse
         self.column = column
         self.configured = False
@@ -201,28 +195,14 @@ class Relationship[T](LoggerMixin):
         return self._resolved
 
     def __set__(self, instance: Any, value: T) -> None:  # noqa: ANN401
-        """Persist ``value`` if needed and replace the owner's single link row."""
+        """Persist ``value`` if needed and replace the owner's single link row. ``None`` removes the link."""
         if self._declared:
             from herogold.orm.core.configure import check_readable  # noqa: PLC0415  # configure imports this module
 
             check_readable(self)
             related.assign(self, instance, value)
             return
-        if self.batched:
-            self._set_batched(instance, value)
-            return
-        target = cast("_BaseModel", value)
-        instance.logger.debug("Setting relationship '%s' to %s", self.name, value, extra={"record": instance})
-        info = self._links[type(instance)]
-        if instance.id is None:
-            msg = f"Owner must be persisted before setting relationship '{self.name}'."
-            raise ValueError(msg)
-        if target.id is None:
-            target.add()
-        session = type(instance).session
-        session.exec(info.table.delete().where(info.owner_filter(instance)))
-        session.exec(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
-        session.commit()
+        self._replace_link(instance, cast("_BaseModel | None", value))
 
     def __delete__(self, instance: Any) -> None:  # noqa: ANN401
         """Remove the owner's link row(s).
@@ -237,15 +217,8 @@ class Relationship[T](LoggerMixin):
                 raise TypeError(msg)
             self.__set__(instance, cast("T", None))
             return
-        info = self._links.get(type(instance))
-        if info is None:
-            return
-        if self.batched:
-            self._set_batched(instance, None)
-            return
-        session = type(instance).session
-        session.exec(info.table.delete().where(info.owner_filter(instance)))
-        session.commit()
+        if type(instance) in self._links:
+            self._replace_link(instance, None)
 
     @overload
     def __get__(self, instance: None, owner: type) -> Self: ...
@@ -253,7 +226,7 @@ class Relationship[T](LoggerMixin):
     def __get__(self, instance: object, owner: type) -> T: ...
 
     def __get__(self, instance: Any, owner: type) -> Any:
-        """Class access returns the target class; instance access joins the link table."""
+        """Class access returns the target class; instance access loads the linked row."""
         if instance is None:
             return self if self._declared else self._resolve_target(cast("type[_BaseModel]", owner))
         if self._declared:
@@ -261,14 +234,7 @@ class Relationship[T](LoggerMixin):
 
             check_readable(self)
             return loading.load_typed(self, instance)
-        info = self._links.get(type(instance))
-        if info is None:
-            return None
-        if self.batched:
-            return loading.load_typed(self, instance)
-        session = type(instance).session
-        query = select(info.target).join(info.table, info.target_join()).where(info.owner_filter(instance))
-        return cast("T | None", session.exec(query).first())
+        return loading.load_typed(self, instance) if type(instance) in self._links else None
 
     def build_link_for(self, owner: type[_BaseModel]) -> None:
         """Build (once) the association table joining ``owner`` to the target.
@@ -287,27 +253,28 @@ class Relationship[T](LoggerMixin):
         if table is None:
             table = _create_link_table(link_name, owner, owner_cols, target, target_cols)
         info = self._links[owner] = LinkInfo(table, owner_pk, owner_cols, target_pk, target_cols, target)
-        if self.batched:
-            loading.register_loader(owner, self.name, loading.LinkLoader(info))
+        loading.register_loader(owner, self.name, loading.LinkLoader(info))
 
-    def _set_batched(self, instance: Any, value: object) -> None:  # noqa: ANN401
-        """Replace the owner's link row on the owner's session. Nothing commits: the caller owns the transaction."""
+    def _replace_link(self, instance: Any, target: _BaseModel | None) -> None:  # noqa: ANN401
+        """Replace the owner's link row, in the session `writing()` picks for the owner."""
+        instance.logger.debug("Setting relationship '%s' to %s", self.name, target, extra={"record": instance})
         info = self._links[type(instance)]
         if instance.id is None:
             msg = f"Owner must be persisted before setting relationship '{self.name}'."
             raise ValueError(msg)
         state = inspect(instance)
-        session = state.session or type(instance).session
-        target = cast("_BaseModel | None", value)
-        if target is not None and inspect(target).session is None:
-            session.add(target)
-        if target is not None and target.id is None:
-            session.flush()  # assigns the target's id, still inside the caller's transaction
-        related.settle(session)
-        conn = session.connection()
-        conn.execute(info.table.delete().where(info.owner_filter(instance)))
-        if target is not None:
-            conn.execute(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
+        with writing(row=instance) as session:
+            if target is not None:
+                target = target._attached_to(session)  # noqa: SLF001  # the session may hold this row as another object
+                if inspect(target).session is None:
+                    session.add(target)
+            if target is not None and target.id is None:
+                session.flush()  # assigns the target's id, still inside the caller's transaction
+            related.settle(session)
+            conn = session.connection()
+            conn.execute(info.table.delete().where(info.owner_filter(instance)))
+            if target is not None:
+                conn.execute(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
         loading.store(state, self.name, target)
 
     def _resolve_target(self, owner: type[_BaseModel]) -> type[_BaseModel]:

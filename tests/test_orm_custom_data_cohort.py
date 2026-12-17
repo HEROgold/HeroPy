@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -7,8 +8,9 @@ from sqlalchemy import BigInteger, StaticPool, insert
 from sqlalchemy.ext.compiler import compiles
 from sqlmodel import Session, SQLModel, create_engine, select
 
+from herogold.orm.core import loading
 from herogold.orm.core.custom_data import CustomData
-from herogold.orm.core.model import BaseModel, _BaseModel
+from herogold.orm.core.model import Actions, BaseModel, DataModel, _BaseModel
 from herogold.orm.testing import assert_statements
 
 if TYPE_CHECKING:
@@ -21,6 +23,10 @@ class CdItem(BaseModel, table=True):
     __tablename__ = "cd_item"
 
     name: str = ""
+
+
+class CdHistory(DataModel, table=True):
+    __tablename__ = "cd_history"
 
 
 @compiles(BigInteger, "sqlite")
@@ -38,17 +44,8 @@ def engine() -> Iterator[Engine]:
 
 @pytest.fixture
 def session(engine: Engine) -> Iterator[Session]:
-    sess = Session(engine)
-    original = _BaseModel.__dict__.get("session")
-    _BaseModel.session = sess
-    try:
+    with Session(engine) as sess:
         yield sess
-    finally:
-        sess.close()
-        if original is None:
-            delattr(_BaseModel, "session")
-        else:
-            _BaseModel.session = original
 
 
 def _seed(session: Session, count: int) -> None:
@@ -79,6 +76,22 @@ def test_reading_costs_the_same_for_one_row_and_fifty(engine: Engine, session: S
         many = _read_all(session, 50)
     assert len(one) == 1
     assert [cd.data["n"] for cd in many if cd is not None] == list(range(1, 51))
+
+
+def test_a_composite_key_counts_each_column_towards_the_chunk(
+    engine: Engine,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    session.add_all(CdHistory(id=i, timestamp=now, action=Actions.CREATE) for i in range(1, 11))
+    session.commit()
+    session.expunge_all()
+    monkeypatch.setattr(loading, "CHUNK_SIZE", 10)
+    rows = session.exec(select(CdHistory)).all()
+
+    with assert_statements(engine, 2):  # 10 rows with 2 key columns are 20 parameters
+        assert [row.custom_data for row in rows] == [None] * 10
 
 
 def test_write_joins_the_callers_transaction_and_does_not_commit(session: Session) -> None:

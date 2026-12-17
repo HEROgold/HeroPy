@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Optional
 
@@ -180,3 +181,15 @@ def test_column_writes_inside_internal_write_keep_the_cache(session: Session) ->
         set_attribute(books[0], "author_id", authors[1].id)
 
     assert books[0].author is authors[0]
+
+
+def test_rollback_with_a_changed_row_that_is_no_longer_referenced(session: Session) -> None:
+    _seed(session, 2)
+    books = list(session.execute(select(FkBook).order_by(FkBook.id)).scalars())
+    assert books[0].author is not None
+    set_attribute(books[0], "author_id", None)
+
+    del books
+    gc.collect()
+
+    session.rollback()

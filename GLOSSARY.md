@@ -18,7 +18,7 @@ _Avoid_: external session, user session
 The session the API layer opens for one HTTP request. It commits when the handler succeeds and rolls back when it fails.
 
 **Owned session**:
-A short-lived session the ORM opens for a single call when no caller session is given. It is committed and closed before the call returns.
+A short-lived session the ORM opens for a single call when there is no caller session and no open scope. It is committed and closed before the call returns.
 _Avoid_: default session, class session, shared session
 
 ### Relationships

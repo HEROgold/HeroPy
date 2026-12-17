@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from sqlalchemy import URL
-from sqlmodel import Session, create_engine
 
 from .config import DbConfig
 
@@ -28,11 +27,4 @@ DATABASE_URL = URL.create(
     port=DbUrl.port,
     database=DbUrl.database,
 )
-engine = create_engine(DATABASE_URL, echo=False)
-session = Session(engine)
-
-
-class SessionMixin:
-    """Mixin class to provide a session for database operations."""
-
-    session: Session = session
+"""The database that `db_config.ini` describes. Use it with `bind(create_engine(DATABASE_URL))`."""

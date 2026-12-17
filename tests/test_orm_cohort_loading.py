@@ -154,8 +154,12 @@ def test_chunks_at_the_module_constant(session: Session, monkeypatch: pytest.Mon
         assert all(len(t.members) == 2 for t in teams)
 
 
-def test_chunk_size_default_is_500() -> None:
-    assert loading.CHUNK_SIZE == 500
+def test_a_cohort_of_thousands_loads_in_one_statement(session: Session) -> None:
+    _teams(session, 2000, members=1)
+    teams = _all_teams(session)
+
+    with assert_statements(session.get_bind(), 1):
+        assert all(len(t.members) == 1 for t in teams)
 
 
 def test_detached_instance_loads_with_its_own_one_query(session: Session) -> None:

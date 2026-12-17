@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import SQLModel
 
 from herogold.orm.core import related
+from herogold.orm.scopes import reading
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -41,6 +42,7 @@ __all__ = [
     "LinkLoader",
     "Loader",
     "UnbatchedLoadError",
+    "chunks",
     "forbid_unbatched",
     "forget_cached",
     "forget_cached_name",
@@ -51,8 +53,8 @@ __all__ = [
     "register_loader",
 ]
 
-CHUNK_SIZE = 500
-"""Most values in one ``IN`` list. Postgres drivers cap bound parameters at 32,767."""
+CHUNK_SIZE = 30_000
+"""Most bound parameters in one ``IN`` list. asyncpg and SQLite cap a whole statement at about 32,766."""
 
 MISSING = object()
 """What :func:`peek` returns when a relationship has not been loaded."""
@@ -75,7 +77,7 @@ class AsyncLoadError(RuntimeError):
 
 @dataclass(frozen=True)
 class Cohort:
-    """The persistent rows of one session that a relationship loads together."""
+    """The stored rows that a relationship loads together, and the session that queries for them."""
 
     session: Session
     states: list[InstanceState[Any]]
@@ -102,9 +104,7 @@ class LinkLoader:
         width = len(info.owner_cols)
         owner_columns = [info.table.c[name] for name in info.owner_cols]
         grouped: dict[tuple[object, ...], list[Any]] = {tuple(state.identity or ()): [] for state in cohort.states}
-        keys = list(grouped)
-        for start in range(0, len(keys), CHUNK_SIZE):
-            chunk = keys[start : start + CHUNK_SIZE]
+        for chunk in chunks(list(grouped), width):
             wanted = [k[0] for k in chunk] if width == 1 else chunk
             owner_in = owner_columns[0].in_(wanted) if width == 1 else tuple_(*owner_columns).in_(wanted)
             query = (
@@ -152,14 +152,14 @@ class FkLoader:
             else:  # expired by a commit: read the whole cohort's keys in one query instead of one refresh per row
                 missing[state.identity[0] if state.identity else None] = state
         keys = list(missing)
-        for chunk in _chunks(keys):
+        for chunk in chunks(keys):
             for key, value in cohort.session.execute(select(owner_pk, column).where(owner_pk.in_(chunk))):
                 values[missing[key]] = value
         target_pk = next(iter(self.target.__table__.primary_key.columns))
         target_attr = self.target.__mapper__.get_property_by_column(target_pk).key
         wanted = list({v for v in values.values() if v is not None})
         found: dict[object, Any] = {}
-        for chunk in _chunks(wanted):
+        for chunk in chunks(wanted):
             query = select(self.target).where(target_pk.in_(chunk), *self.target.default_criteria())
             for row in cohort.session.execute(query).scalars():
                 found[getattr(row, target_attr)] = row
@@ -172,7 +172,7 @@ class FkLoader:
         attr = self.target.__mapper__.get_property_by_column(column).key
         target_pk = next(iter(self.target.__table__.primary_key.columns))
         grouped: dict[object, list[Any]] = {state.identity[0]: [] for state in cohort.states if state.identity}
-        for chunk in _chunks(list(grouped)):
+        for chunk in chunks(list(grouped)):
             query = select(self.target).where(column.in_(chunk), *self.target.default_criteria()).order_by(target_pk)
             for row in cohort.session.execute(query).scalars():
                 grouped[getattr(row, attr)].append(row)
@@ -182,10 +182,11 @@ class FkLoader:
             store(state, relationship.name, found if many else (found[0] if found else None))
 
 
-def _chunks(values: list[Any]) -> Generator[list[Any]]:
-    """Split ``values`` into lists of at most ``CHUNK_SIZE``."""
-    for start in range(0, len(values), CHUNK_SIZE):
-        yield values[start : start + CHUNK_SIZE]
+def chunks(keys: list[Any], width: int = 1) -> Generator[list[Any]]:
+    """Split ``keys``, of ``width`` columns each, into lists of at most ``CHUNK_SIZE`` bound parameters."""
+    size = CHUNK_SIZE // width
+    for start in range(0, len(keys), size):
+        yield keys[start : start + size]
 
 
 def register_loader(owner: type, name: str, loader: Loader) -> None:
@@ -224,21 +225,18 @@ def load_typed(relationship: Relationship[Any], instance: _BaseModel) -> object:
             return None
         store(state, relationship.name, [])  # kept, so that appends to the list reach the owner's session
         return state.info[_CACHE_KEY][relationship.name]
-    session = state.session
-    if session is None:  # detached: one query of its own
-        session = type(instance).session
-        members = [state]
-    else:
-        related.settle(session)  # a read must see the writes queued so far
-        members = _cohort_members(state, session, relationship.name)
-    _check_async(session, relationship)
+    members = _cohort_members(state, relationship.name)
     if _forbid_unbatched.get() and len(members) <= 1:
         msg = (
             f"Unbatched load of {type(instance).__name__}.{relationship.name}: the row has no cohort to share the query. "
             "Load it with the rows it belongs to, or leave forbid_unbatched_loads()."
         )
         raise UnbatchedLoadError(msg)
-    _find_loader(type(instance), relationship.name).load_for(Cohort(session, members), relationship)
+    loader = _find_loader(type(instance), relationship.name)
+    with reading(row=instance) as session:
+        _check_async(session, relationship)
+        related.settle(session)  # a read must see the writes queued so far
+        loader.load_for(Cohort(session, members), relationship)
     return state.info[_CACHE_KEY][relationship.name]
 
 
@@ -262,16 +260,16 @@ def _find_loader(owner: type, name: str) -> Loader:
     raise LookupError(msg)
 
 
-def _cohort_members(state: InstanceState[Any], session: Session, name: str) -> list[InstanceState[Any]]:
-    """Return the live persistent cohort members of ``session`` that still lack ``name``, plus ``state``."""
+def _cohort_members(state: InstanceState[Any], name: str) -> list[InstanceState[Any]]:
+    """Return ``state`` plus the live cohort members in the same session, or also in none, that still lack ``name``."""
     cohort = state.info.get(_COHORT_KEY)
     members = [
         s
         for s in (list(cohort) if cohort is not None else [])
         if s is not state
         and s.obj() is not None
-        and s.persistent
-        and s.session is session
+        and (s.persistent or s.detached)
+        and s.session is state.session
         and name not in s.info.get(_CACHE_KEY, {})
     ]
     return [state, *members]
@@ -342,9 +340,10 @@ def _drop_cache(session: Session) -> None:
     forget_cached(session)
 
 
-def _on_refresh_or_expire(target: SQLModel, *_args: object) -> None:
+def _on_refresh_or_expire(target: SQLModel | None, *_args: object) -> None:
     """Drop the cached relationship values of an instance that was refreshed or expired."""
-    inspect(target).info.pop(_CACHE_KEY, None)
+    if target is not None:  # a rollback also expires changed rows that nothing references any more
+        inspect(target).info.pop(_CACHE_KEY, None)
 
 
 def _drop_cache_after_commit(session: Session) -> None:
