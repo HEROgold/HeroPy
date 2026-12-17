@@ -47,16 +47,27 @@ class ScopeRolledBack(RuntimeError):  # noqa: N818
 
 
 _engine: Engine | None = None
+_session: Session | None = None
 _scope_span: ScopeSpan | None = None
 
 
 def bind(engine: Engine | None, *, scope_span: ScopeSpan | None = None) -> None:
-    """Set the default engine for scopes, and optionally a `scope_span` that wraps each outermost scope.
+    """Set the default engine for models and scopes, and optionally a `scope_span` that wraps each outermost scope.
 
     `scope_span` is a callable returning a context manager. Pass `None` as the engine to unbind.
     """
-    global _engine, _scope_span
-    _engine, _scope_span = engine, scope_span
+    global _engine, _scope_span, _session
+    if _session is not None:
+        _session.close()
+    _engine, _scope_span, _session = engine, scope_span, None
+
+
+def bound_session() -> Session | None:
+    """Return the session that model methods share on the bound engine, or None when no engine is bound."""
+    global _session  # noqa: PLW0603
+    if _session is None and _engine is not None:
+        _session = Session(_engine)
+    return _session
 
 
 @contextmanager

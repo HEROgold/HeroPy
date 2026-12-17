@@ -10,11 +10,11 @@ from sqlmodel import Field, Session, Table, col, select
 from sqlmodel import SQLModel as BaseSQLModel
 
 from herogold.log import LoggerMixin
+from herogold.orm import scopes
 from herogold.orm.core.utils import ModelMeta, Relationship
 from herogold.typing.check import contains_sub_type
 from herogold.typing.classproperty import classproperty
 
-from .constants import session as db_session
 from .errors import AlreadyExistsError, NotFoundError
 
 if TYPE_CHECKING:
@@ -64,7 +64,8 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
 
     query: ClassVar[SelectOfScalar[Self]]
     """Default query for the model, may be overridden by subclasses."""
-    session: ClassVar[Session] = db_session
+    session: ClassVar[Session]
+    """The ORM's own session, used when a call passes none. Assign another one to replace it."""
     natural_key: ClassVar[tuple[str, ...]] = ()
     """Field names that identify a row apart from `id`, used by `Repository.upsert`."""
     logger: ClassVar[logging.Logger] = ModelLogger().logger
@@ -145,6 +146,15 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
         This base class applies none.
         """
         return []
+
+    @classproperty
+    def session(cls: type[Self]) -> Session:  # noqa: N805
+        """Return the session on the bound engine, or on the one `db_config.ini` describes when none is bound."""
+        if session := scopes.bound_session():
+            return session
+        from .constants import session as config_session  # noqa: PLC0415  # importing it writes db_config.ini
+
+        return config_session
 
     @classproperty
     def query(cls: type[Self]) -> SelectOfScalar[Self]:  # noqa: N805  # ty: ignore[invalid-type-form]
