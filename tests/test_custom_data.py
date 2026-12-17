@@ -72,6 +72,10 @@ def test_validate_size_returns_error() -> None:
     assert validate_size({"x": 1}, 10_000) is None
 
 
+def test_validate_size_counts_nested_values() -> None:
+    assert isinstance(validate_size({"outer": {"inner": "y" * 1000}}, 500), OutOfSpaceError)
+
+
 # --- owner tables carry no custom_data column -------------------------------
 
 
