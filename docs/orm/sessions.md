@@ -115,7 +115,7 @@ A nested scope costs two extra statements, `SAVEPOINT` and `RELEASE`, so the ORM
 In case 4 the session is closed by the time you get the row. The same is true for a row from a scope once the scope has ended. The row is then detached, which means it is in no session.
 
 - Its values stay readable.
-- Reading `custom_data` or a relationship runs a query. The first read loads it for every row that came from the same query, so a loop over `Sale.get_all()` costs one extra query and not one per row. Relationships declared as `Relationship(Target)` without `batched=True` still run one query per row.
+- Reading `custom_data` or a relationship runs a query. The first read loads it for every row that came from the same query, so a loop over `Sale.get_all()` costs one extra query and not one per row.
 - Changing a value saves nothing until you call `update()`, also when you change it inside a new scope.
 
 ```python
