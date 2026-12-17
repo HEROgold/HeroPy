@@ -8,8 +8,9 @@ from sqlalchemy.ext.compiler import compiles
 from sqlmodel import Session, SQLModel, create_engine
 
 import herogold.orm
-from herogold.orm.core.model import BaseModel, _BaseModel
+from herogold.orm.core.model import BaseModel
 from herogold.orm.core.utils import SELF, Relationship, SelfRelationship, get_foreign_key
+from herogold.orm.scopes import orm_session
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -45,20 +46,10 @@ def _bigint_as_integer_on_sqlite(type_, compiler, **kw):
 def session() -> Iterator[Session]:
     engine = create_engine(url="sqlite:///:memory:", poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    sess = Session(engine)
-    originals = {cls: cls.__dict__.get("session") for cls in (_BaseModel, BaseModel)}
-    for cls in (_BaseModel, BaseModel):
-        cls.session = sess
-    try:
+    with orm_session(engine) as sess:  # model calls without a session join this scope
         yield sess
-    finally:
-        sess.close()
-        for cls, original in originals.items():
-            if original is None:
-                delattr(cls, "session")
-            else:
-                cls.session = original
-        engine.dispose()
+        sess.rollback()
+    engine.dispose()
 
 
 def test_class_access_returns_target() -> None:
