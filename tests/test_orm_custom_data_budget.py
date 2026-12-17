@@ -121,6 +121,10 @@ def _join(data: dict[str, Any]) -> None:
     data |= {"b": 2}
 
 
+def _repeat(data: dict[str, Any]) -> None:
+    data["n"]["l"] *= 2
+
+
 def _share(data: dict[str, Any]) -> None:
     data["other"] = data["n"]
     data["n"]["b"] = 2
@@ -137,6 +141,7 @@ def _share(data: dict[str, Any]) -> None:
         (lambda d: d["n"]["l"][1].update(x=2), {"n": {"l": [1, {"x": 2}]}}),
         (lambda d: d["n"].setdefault("t", []).append(1), {"n": {"l": [1, {"x": 1}], "t": [1]}}),
         (lambda d: [d.update(b={"c": 1}), d["b"].update(c=2)], {"n": {"l": [1, {"x": 1}]}, "b": {"c": 2}}),
+        (_repeat, {"n": {"l": [1, {"x": 1}, 1, {"x": 1}]}}),
         (_share, {"n": {"l": [1, {"x": 1}], "b": 2}, "other": {"l": [1, {"x": 1}]}}),
     ],
 )
@@ -150,6 +155,20 @@ def test_edits_at_any_depth_are_saved(edit: Callable[[dict[str, Any]], object], 
         edit(data)
 
     assert stored() == expected
+
+
+def test_edits_right_after_an_assignment_are_saved() -> None:
+    with orm_session() as scope:
+        item = BudgetItem()
+        item.add()
+        item.custom_data = CustomData(data={"tags": []})
+        item.custom_data.data["tags"].append(1)
+        scope.flush()
+        item.custom_data.data = {"tags": []}
+        scope.flush()
+        item.custom_data.data["tags"].append(2)
+
+    assert stored() == {"tags": [2]}
 
 
 def test_edits_after_a_flush_are_saved_again() -> None:

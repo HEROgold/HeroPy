@@ -37,6 +37,13 @@ class CustomData(_BaseModel, table=True):
     )
 
     @override
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Track ``data`` before it is stored, because SQLModel stores the value it was given and not SQLAlchemy's copy."""
+        if name == "data" and isinstance(value, dict):
+            value = TrackedDict.coerce(name, value)
+        super().__setattr__(name, value)
+
+    @override
     def _create_record(self, session: Session) -> None:
         self.logger.debug("Creating record: %s", self, extra={"record": self})
         session.add(self)

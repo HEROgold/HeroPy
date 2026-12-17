@@ -5,7 +5,7 @@ SQLAlchemy's own ``MutableDict`` notices a change to the dict itself, and misses
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, Self, override
 
 from sqlalchemy.ext.mutable import MutableDict, MutableList
 
@@ -35,6 +35,11 @@ class TrackedDict(MutableDict[str, Any]):
         super().setdefault(key, value)
         return self[key]  # the tracked copy of ``value``
 
+    @override
+    def __ior__(self, other: Any) -> Self:  # SQLAlchemy 2.0 does not track it
+        self.update(other)
+        return self
+
     def _track_values(self) -> None:
         for key, value in _untracked(self, self.items()):
             dict.__setitem__(self, key, value)
@@ -56,6 +61,11 @@ class TrackedList(MutableList[Any]):
         super().changed()
         if self._outer is not None:
             self._outer.changed()
+
+    @override
+    def __imul__(self, n: Any) -> Self:  # SQLAlchemy 2.0 does not track it
+        self[:] = list(self) * n
+        return self
 
     def _track_values(self) -> None:
         for index, value in _untracked(self, enumerate(self)):
