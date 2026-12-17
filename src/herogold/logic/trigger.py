@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from herogold.sentinel import _Sentinel
 
@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from herogold.logic.action import Action
     from herogold.logic.predicate import Predicate
 
-DidNotRun = _Sentinel()  # Sentinel value indicating the action did not run
+DidNotRun: Any = _Sentinel()  # Sentinel value indicating the action did not run
 
 
 class Trigger[T, G]:
