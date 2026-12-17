@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar, Self, Unpack, override
 
 from sqlalchemy import BigInteger, ScalarResult, func
@@ -19,7 +20,7 @@ from .errors import AlreadyExistsError, NotFoundError
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Generator, Iterator, Sequence
 
     from pydantic import ConfigDict
     from sqlalchemy import ColumnElement
@@ -114,7 +115,8 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
         """Add a record to Database."""
         self.logger.debug("Adding record: %s", self, extra={"record": self})
         self._validate_existing_record()
-        self._create_record(self._get_session(session))
+        with self._writing(session) as writer:
+            self._create_record(writer)
 
     def update(self, session: Session | None = None) -> None:
         """Create or update a record in Database.
@@ -123,12 +125,13 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
         If the record does not exist (no id), it will be created.
         """
         self.logger.debug("Record update requested: %s", self, extra={"record": self})
-        session = self._get_session(session)
-        if known := session.exec(
-            select(self.__class__).where(self.__class__.id == self.id).with_for_update(),
-        ).first():
-            return self._update_record(session, known)
-        return self._create_record(session)
+        with self._writing(session) as writer:
+            if known := writer.exec(
+                select(self.__class__).where(self.__class__.id == self.id).with_for_update(),
+            ).first():
+                self._update_record(writer, known)
+            else:
+                self._create_record(writer)
 
     def delete(self, session: Session | None = None) -> None:
         """Delete a record from Database."""
@@ -136,7 +139,8 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
         if self.id is None:
             msg = f"Record with {self.__class__.__name__}.id={self.id} not found for deletion."
             raise NotFoundError(msg)
-        self._delete_record(self._get_session(session))
+        with self._writing(session) as writer:
+            self._delete_record(writer)
 
     @classmethod
     def default_criteria(cls) -> list[ColumnElement[bool]]:
@@ -238,6 +242,17 @@ class _BaseModel(BaseSQLModel, ABC, metaclass=ModelMeta):
     @abstractmethod
     def _delete_record(self, session: Session) -> None:
         """Delete the record in the database with the current instance's values."""
+
+    @classmethod
+    @contextmanager
+    def _writing(cls, session: Session | None) -> Generator[Session]:
+        """Yield the session to write to, then flush it if the caller passed it, or commit the ORM's own (ADR 0001)."""
+        writer = cls._get_session(session)
+        yield writer
+        if session is None:
+            writer.commit()
+        else:
+            writer.flush()
 
     @classmethod
     def _get_session(cls, session: Session | None = None) -> Session:

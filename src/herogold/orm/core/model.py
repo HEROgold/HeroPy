@@ -83,19 +83,15 @@ class BaseModel(_BaseModel):
     @override
     def _create_record(self, session: Session) -> None:
         self.logger.debug("Creating record: %s", self, extra={"record": self})
-        session = self._get_session(session)
         session.add(self)
-        session.commit()
 
     @override
     def _update_record(self, session: Session, entry: Self) -> None:
         self.logger.debug("Updating record: %s", self, extra={"record": self})
-        session = self._get_session(session)
         for name, value in self._assignable_fields():
             setattr(entry, name, value)
         entry.updated_at = _current_utc()
         session.add(entry)
-        session.commit()
 
     @override
     def _delete_record(self, session: Session) -> None:
@@ -105,8 +101,6 @@ class BaseModel(_BaseModel):
             .with_for_update(),
         ).first():
             known.deleted_at = _current_utc()
-            session.commit()
-            return
 
 
 
@@ -173,7 +167,6 @@ class DataModel(_BaseModel):
         self.logger.debug("Creating record: %s", self, extra={"record": self})
         self.action = Actions.CREATE
         session.add(self)
-        session.commit()
 
     @override
     def _update_record(self, session: Session, entry: Self) -> None:
@@ -182,7 +175,6 @@ class DataModel(_BaseModel):
         for name, value in self._assignable_fields():
             setattr(entry, name, value)
         session.add(self)
-        session.commit()
 
     @override
     def _delete_record(self, session: Session) -> None:
@@ -193,8 +185,6 @@ class DataModel(_BaseModel):
         ).first():
             self.action = Actions.DELETE
             session.add(self)
-            session.commit()
-            return
 
 def _current_utc() -> datetime:
     return datetime.now(UTC)

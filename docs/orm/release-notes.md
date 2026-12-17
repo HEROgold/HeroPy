@@ -18,6 +18,8 @@ Pinning `column=` on a column that already exists as a plain column attaches a f
 
 `custom_data` needs no migration: the `<table>_custom_data` link tables keep their names and columns. A write to `row.custom_data` used to commit at once. It now stays in the caller's transaction, so commit it yourself.
 
+`add`, `update` and `delete` no longer commit a session you pass them. They flush it, so commit it yourself. Without a session they still commit. See [ADR 0001](../adr/0001-orm-commits-only-owned-sessions.md).
+
 Run `configure()` before `create_all` and before Alembic reads the metadata. Add it to `env.py`.
 
 ## Unchanged
