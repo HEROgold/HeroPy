@@ -44,17 +44,8 @@ def engine() -> Iterator[Engine]:
 
 @pytest.fixture
 def session(engine: Engine) -> Iterator[Session]:
-    sess = Session(engine)
-    original = _BaseModel.__dict__.get("session")
-    _BaseModel.session = sess
-    try:
+    with Session(engine) as sess:
         yield sess
-    finally:
-        sess.close()
-        if original is None:
-            delattr(_BaseModel, "session")
-        else:
-            _BaseModel.session = original
 
 
 def _seed(session: Session, count: int) -> None:

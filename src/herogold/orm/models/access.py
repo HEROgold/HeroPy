@@ -14,6 +14,7 @@ from herogold.orm.models.permission import Permission
 from herogold.orm.models.role_permission import RolePermission
 from herogold.orm.models.user_permission import UserPermission
 from herogold.orm.models.user_role import UserRole
+from herogold.orm.scopes import reading
 
 if TYPE_CHECKING:
     from herogold.orm.models.role import Role
@@ -33,7 +34,8 @@ def role_has_permission(role: Role, resource: str, action: str) -> bool:
             col(Permission.deleted_at).is_(None),
         )
     )
-    return Permission.session.exec(query).first() is not None
+    with reading(row=role) as session:
+        return session.scalars(query).first() is not None
 
 
 def user_has_permission(user: User, resource: str, action: str) -> bool:
@@ -63,7 +65,8 @@ def _granted_by_role(user: User, permission_name: str) -> bool:
             col(Permission.deleted_at).is_(None),
         )
     )
-    return Permission.session.exec(query).first() is not None
+    with reading(row=user) as session:
+        return session.scalars(query).first() is not None
 
 
 def _granted_directly(user: User, permission_name: str) -> bool:
@@ -78,4 +81,5 @@ def _granted_directly(user: User, permission_name: str) -> bool:
             col(Permission.deleted_at).is_(None),
         )
     )
-    return Permission.session.exec(query).first() is not None
+    with reading(row=user) as session:
+        return session.scalars(query).first() is not None

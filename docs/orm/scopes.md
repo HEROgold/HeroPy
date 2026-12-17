@@ -12,7 +12,7 @@ from herogold.orm import bind
 bind(create_engine("postgresql+psycopg:///app"))
 ```
 
-`bind(engine)` sets the default engine for scopes and for model methods such as `Sale.get(1)`. `bind(None)` unbinds it. A scope that finds no engine, bound or passed, raises `NoEngineBoundError`. In tests, `with bound(engine): ...` binds for the block and restores the previous binding.
+`bind(engine)` sets the default engine for scopes and for model methods such as `Sale.get(1)`. `bind(None)` unbinds it. A scope that finds no engine, bound or passed, raises `NoEngineBoundError`. In tests, `with bound(engine): ...` binds for the block and restores the previous binding. [Which session a model call uses](sessions.md) says when a model call joins a scope and who commits.
 
 ## orm_session and Scoped.begin
 

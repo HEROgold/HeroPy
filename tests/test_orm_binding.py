@@ -56,11 +56,6 @@ def test_models_use_the_bound_engine(tmp_path: Path) -> None:
         engine.dispose()
 
 
-def test_an_assigned_session_wins_over_the_bound_engine(session: object, tmp_path: Path) -> None:
-    with bound(create_engine(f"sqlite:///{tmp_path}/other.db")):
-        assert BoundItem.session is session
-
-
 @pytest.mark.parametrize("make", ROWS)
 def test_a_write_flushes_the_callers_session_without_committing(tmp_path: Path, make: Callable[[], BaseModel]) -> None:
     engine = create_engine(f"sqlite:///{tmp_path}/caller.db")

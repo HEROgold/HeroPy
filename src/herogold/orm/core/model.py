@@ -95,7 +95,7 @@ class BaseModel(_BaseModel):
 
     @override
     def _delete_record(self, session: Session) -> None:
-        if known := session.exec(
+        if known := session.scalars(
             select(self.__class__)
             .where(self.__class__.id == self.id)
             .with_for_update(),
@@ -155,10 +155,10 @@ class DataModel(_BaseModel):
     )
 
     @override
-    def _validate_existing_record(self) -> None:
+    def _validate_existing_record(self, session: Session) -> None:
         """Check if a record with the same id and timestamp already exists."""
         with contextlib.suppress(NotFoundError):
-            if self.id and self.get(self.id, session=self._get_session()):
+            if self.id and self.get(self.id, session):
                 msg = f"Record with {self.__class__.__name__}.id={self.id} already exists."
                 raise AlreadyExistsError(msg)
 
@@ -179,7 +179,7 @@ class DataModel(_BaseModel):
     @override
     def _delete_record(self, session: Session) -> None:
         self.action = Actions.DELETE
-        if _entry := session.exec(
+        if _entry := session.scalars(
             select(self.__class__)
             .where(self.__class__.id == self.id),
         ).first():

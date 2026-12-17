@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import SQLModel
 
 from herogold.orm.core import related
+from herogold.orm.scopes import reading
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -76,7 +77,7 @@ class AsyncLoadError(RuntimeError):
 
 @dataclass(frozen=True)
 class Cohort:
-    """The persistent rows of one session that a relationship loads together."""
+    """The stored rows that a relationship loads together, and the session that queries for them."""
 
     session: Session
     states: list[InstanceState[Any]]
@@ -224,21 +225,18 @@ def load_typed(relationship: Relationship[Any], instance: _BaseModel) -> object:
             return None
         store(state, relationship.name, [])  # kept, so that appends to the list reach the owner's session
         return state.info[_CACHE_KEY][relationship.name]
-    session = state.session
-    if session is None:  # detached: one query of its own
-        session = type(instance).session
-        members = [state]
-    else:
-        related.settle(session)  # a read must see the writes queued so far
-        members = _cohort_members(state, session, relationship.name)
-    _check_async(session, relationship)
+    members = _cohort_members(state, relationship.name)
     if _forbid_unbatched.get() and len(members) <= 1:
         msg = (
             f"Unbatched load of {type(instance).__name__}.{relationship.name}: the row has no cohort to share the query. "
             "Load it with the rows it belongs to, or leave forbid_unbatched_loads()."
         )
         raise UnbatchedLoadError(msg)
-    _find_loader(type(instance), relationship.name).load_for(Cohort(session, members), relationship)
+    loader = _find_loader(type(instance), relationship.name)
+    with reading(row=instance) as session:
+        _check_async(session, relationship)
+        related.settle(session)  # a read must see the writes queued so far
+        loader.load_for(Cohort(session, members), relationship)
     return state.info[_CACHE_KEY][relationship.name]
 
 
@@ -262,16 +260,16 @@ def _find_loader(owner: type, name: str) -> Loader:
     raise LookupError(msg)
 
 
-def _cohort_members(state: InstanceState[Any], session: Session, name: str) -> list[InstanceState[Any]]:
-    """Return the live persistent cohort members of ``session`` that still lack ``name``, plus ``state``."""
+def _cohort_members(state: InstanceState[Any], name: str) -> list[InstanceState[Any]]:
+    """Return ``state`` plus the live cohort members in the same session, or also in none, that still lack ``name``."""
     cohort = state.info.get(_COHORT_KEY)
     members = [
         s
         for s in (list(cohort) if cohort is not None else [])
         if s is not state
         and s.obj() is not None
-        and s.persistent
-        and s.session is session
+        and (s.persistent or s.detached)
+        and s.session is state.session
         and name not in s.info.get(_CACHE_KEY, {})
     ]
     return [state, *members]
@@ -342,9 +340,10 @@ def _drop_cache(session: Session) -> None:
     forget_cached(session)
 
 
-def _on_refresh_or_expire(target: SQLModel, *_args: object) -> None:
+def _on_refresh_or_expire(target: SQLModel | None, *_args: object) -> None:
     """Drop the cached relationship values of an instance that was refreshed or expired."""
-    inspect(target).info.pop(_CACHE_KEY, None)
+    if target is not None:  # a rollback also expires changed rows that nothing references any more
+        inspect(target).info.pop(_CACHE_KEY, None)
 
 
 def _drop_cache_after_commit(session: Session) -> None:

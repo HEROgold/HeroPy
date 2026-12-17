@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterable, Iterator
 from enum import StrEnum
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypedDict, override
 
-from sqlalchemy import inspect
 from sqlalchemy.sql.elements import SQLCoreOperations
 from sqlmodel import Field, SQLModel, col, select
 
 from herogold.imports import ExtraImportContext
 from herogold.orm.core.model import CustomData
 from herogold.orm.custom_data import DEFAULT_SIZE_LIMIT, OutOfSpaceError, validate_size
+from herogold.orm.scopes import reading
 from herogold.protocols import Filterable, Sortable
 
 with ExtraImportContext("herogold", "orm", "orm", "api"):
@@ -92,7 +93,9 @@ class PaginatedResponse[T: _BaseModel]:
         """Iterate over the items for the current page, then yield from the next page if it exists."""
         if self._query is not None:
             offset = (self.page - 1) * self.size
-            yield from self.model.session.exec(self._query.offset(offset).limit(self.size)).all()
+            with reading() as session:
+                rows = session.scalars(self._query.offset(offset).limit(self.size)).all()
+            yield from rows
             return
 
         if not self.model.id:
@@ -100,15 +103,20 @@ class PaginatedResponse[T: _BaseModel]:
             raise ValueError(msg)
 
         offset = (self.model.id - 1) * self.size
-        yield from self.model.session.exec(
-            select(self.model).where(self.model.id >= offset).limit(self.size),
-        ).all()
+        with reading() as session:
+            rows = session.scalars(select(self.model).where(self.model.id >= offset).limit(self.size)).all()
+        yield from rows
         yield from self.next or []
+
+    @cached_property
+    def total_items(self) -> int:
+        """Count the model's records, once per page object."""
+        return self.model.count()
 
     @property
     def total_pages(self) -> int:
         """Calculate the total number of pages based on total items and page size."""
-        return (self.model.count() + self.size - 1) // self.size
+        return (self.total_items + self.size - 1) // self.size
 
     @property
     def url(self) -> str:
@@ -129,7 +137,7 @@ class PaginatedResponse[T: _BaseModel]:
             "page": self.page,
             "size": self.size,
             "total_pages": self.total_pages,
-            "total_items": self.model.count(),
+            "total_items": self.total_items,
             "next": self.next.url if self.next else None,
         }
 
@@ -164,7 +172,9 @@ class RequestFilter[T: _BaseModel](Filterable, Sortable):
 
     def __iter__(self) -> Iterator[T]:
         """Execute the query and yield the matching records."""
-        yield from self.model.session.exec(self.query)
+        with reading() as session:
+            rows = session.scalars(self.query).all()
+        yield from rows
 
     @override
     def filter(self, **kwargs: object) -> Self:
@@ -229,11 +239,7 @@ class CustomDataContainer[T: _BaseModel]:
         if not self._data:
             return
         self.validate()
-        row = CustomData(data=self._data)
-        row.add()
-        self.item.custom_data = row
-        # The link no longer commits by itself; the API call owns its transaction, so it commits here.
-        (inspect(self.item).session or type(self.item).session).commit()
+        self.item.custom_data = CustomData(data=self._data)
 
 
 class QueryResponse[T: _BaseModel](TypedDict):

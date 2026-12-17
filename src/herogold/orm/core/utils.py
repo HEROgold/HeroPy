@@ -11,6 +11,7 @@ from sqlalchemy import Column, ForeignKey, Index, Table, UniqueConstraint, and_,
 from sqlmodel import SQLModel, select
 
 from herogold.log import LoggerMixin
+from herogold.orm.scopes import reading, writing
 from herogold.sentinel import create_sentinel
 
 if TYPE_CHECKING:
@@ -135,7 +136,7 @@ class Relationship[T](LoggerMixin):
 
         ``batched`` applies to the original form only. It keeps the per-model link table that
         :class:`ModelMeta` builds, but reads through the cohort loader (one query for every row that
-        one query returned) and writes on the owner's session without committing.
+        one query returned).
         """
         self.batched = batched
         self.inverse = inverse
@@ -217,12 +218,12 @@ class Relationship[T](LoggerMixin):
         if instance.id is None:
             msg = f"Owner must be persisted before setting relationship '{self.name}'."
             raise ValueError(msg)
-        if target.id is None:
-            target.add()
-        session = type(instance).session
-        session.exec(info.table.delete().where(info.owner_filter(instance)))
-        session.exec(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
-        session.commit()
+        with writing(row=instance) as session:
+            if target.id is None:
+                target.add(session)
+            conn = session.connection()
+            conn.execute(info.table.delete().where(info.owner_filter(instance)))
+            conn.execute(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
 
     def __delete__(self, instance: Any) -> None:  # noqa: ANN401
         """Remove the owner's link row(s).
@@ -243,9 +244,8 @@ class Relationship[T](LoggerMixin):
         if self.batched:
             self._set_batched(instance, None)
             return
-        session = type(instance).session
-        session.exec(info.table.delete().where(info.owner_filter(instance)))
-        session.commit()
+        with writing(row=instance) as session:
+            session.connection().execute(info.table.delete().where(info.owner_filter(instance)))
 
     @overload
     def __get__(self, instance: None, owner: type) -> Self: ...
@@ -266,9 +266,9 @@ class Relationship[T](LoggerMixin):
             return None
         if self.batched:
             return loading.load_typed(self, instance)
-        session = type(instance).session
         query = select(info.target).join(info.table, info.target_join()).where(info.owner_filter(instance))
-        return cast("T | None", session.exec(query).first())
+        with reading(row=instance) as session:
+            return cast("T | None", session.scalars(query).first())
 
     def build_link_for(self, owner: type[_BaseModel]) -> None:
         """Build (once) the association table joining ``owner`` to the target.
@@ -291,23 +291,23 @@ class Relationship[T](LoggerMixin):
             loading.register_loader(owner, self.name, loading.LinkLoader(info))
 
     def _set_batched(self, instance: Any, value: object) -> None:  # noqa: ANN401
-        """Replace the owner's link row on the owner's session. Nothing commits: the caller owns the transaction."""
+        """Replace the owner's link row, in the session `writing()` picks for the owner."""
         info = self._links[type(instance)]
         if instance.id is None:
             msg = f"Owner must be persisted before setting relationship '{self.name}'."
             raise ValueError(msg)
         state = inspect(instance)
-        session = state.session or type(instance).session
         target = cast("_BaseModel | None", value)
-        if target is not None and inspect(target).session is None:
-            session.add(target)
-        if target is not None and target.id is None:
-            session.flush()  # assigns the target's id, still inside the caller's transaction
-        related.settle(session)
-        conn = session.connection()
-        conn.execute(info.table.delete().where(info.owner_filter(instance)))
-        if target is not None:
-            conn.execute(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
+        with writing(row=instance) as session:
+            if target is not None and inspect(target).session is None:
+                session.add(target)
+            if target is not None and target.id is None:
+                session.flush()  # assigns the target's id, still inside the caller's transaction
+            related.settle(session)
+            conn = session.connection()
+            conn.execute(info.table.delete().where(info.owner_filter(instance)))
+            if target is not None:
+                conn.execute(info.table.insert().values(**info.owner_values(instance), **info.target_values(target)))
         loading.store(state, self.name, target)
 
     def _resolve_target(self, owner: type[_BaseModel]) -> type[_BaseModel]:

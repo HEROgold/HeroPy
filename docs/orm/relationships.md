@@ -178,7 +178,7 @@ Every model has a `custom_data` attribute that links to one `CustomData` row. It
 `batched=True` changes how the attribute behaves, not where it is stored.
 
 - A read goes through the cohort loader. `row.custom_data` for one row and for 50 rows from the same query costs one extra statement.
-- A write (`row.custom_data = data`, `del row.custom_data`) runs on the owner's session and never commits. It joins the caller's transaction, and a rollback discards it. If the owner is in no session, HeroPy's class-level session is used.
+- A write (`row.custom_data = data`, `del row.custom_data`) runs on the owner's session and does not commit it. It joins the caller's transaction, and a rollback discards it. If the owner is in no session, the write joins the open scope, or opens a session and commits it when there is none. See [Which session a model call uses](sessions.md).
 - `CustomData` itself has no `custom_data` link table.
 
 `batched` is available on any original-form relationship. It is off by default, so the other original-form relationships keep their old behaviour. The private structure `_BaseModel.__dict__["custom_data"]._links[type(row)]` is unchanged.

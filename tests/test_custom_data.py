@@ -12,8 +12,9 @@ from sqlalchemy.ext.compiler import compiles
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from herogold.orm.core.api_model import APIModel
-from herogold.orm.core.model import Actions, BaseModel, DataModel, _BaseModel
+from herogold.orm.core.model import Actions, BaseModel, DataModel
 from herogold.orm.custom_data import OutOfSpaceError, validate_size
+from herogold.orm.scopes import orm_session
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -37,23 +38,10 @@ def session() -> Iterator[Session]:
     # On-disk engine (not in-memory) so the file survives for inspection.
     engine = create_engine(url="sqlite:///:memory:", poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)  # idempotent; keeps accumulated rows
-    sess = Session(engine)
-    # `session` is a ClassVar on _BaseModel; set it on the root (reaches CustomData,
-    # which subclasses _BaseModel directly) AND on BaseModel, because other test
-    # modules leave a class-level shadow that would otherwise win via the MRO.
-    originals = {cls: cls.__dict__.get("session") for cls in (_BaseModel, BaseModel, DataModel)}
-    for cls in (_BaseModel, BaseModel, DataModel):
-        cls.session = sess
-    try:
+    with orm_session(engine) as sess:  # model calls without a session join this scope
         yield sess
-    finally:
-        sess.close()
-        for cls, original in originals.items():
-            if original is None:
-                delattr(cls, "session")
-            else:
-                cls.session = original
-        engine.dispose()  # release the sqlite file lock on Windows; file is kept
+        sess.rollback()
+    engine.dispose()
 
 
 @pytest.fixture

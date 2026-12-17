@@ -3,6 +3,8 @@
 `orm_session()` and `Scoped.begin()` return a scope that works as `with` and as `async with`. The outermost scope opens a
 session, commits it on success and rolls it back on failure. A scope opened inside it, in the same thread and asyncio task
 on the same engine, joins it instead of opening a second transaction. The ORM never commits a session it did not open.
+
+Model calls such as `Sale.get(1)` and `sale.update()` find their session with `reading()` and `writing()`.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self, cast
 
+from sqlalchemy.orm import object_session
 from sqlmodel import Session
 
 if TYPE_CHECKING:
@@ -32,6 +35,8 @@ __all__ = [
     "bound",
     "on_commit",
     "orm_session",
+    "reading",
+    "writing",
 ]
 
 type ScopeSpan = Callable[[], AbstractContextManager[object]]
@@ -47,7 +52,6 @@ class ScopeRolledBack(RuntimeError):  # noqa: N818
 
 
 _engine: Engine | None = None
-_session: Session | None = None
 _scope_span: ScopeSpan | None = None
 
 
@@ -56,18 +60,8 @@ def bind(engine: Engine | None, *, scope_span: ScopeSpan | None = None) -> None:
 
     `scope_span` is a callable returning a context manager. Pass `None` as the engine to unbind.
     """
-    global _engine, _scope_span, _session
-    if _session is not None:
-        _session.close()
-    _engine, _scope_span, _session = engine, scope_span, None
-
-
-def bound_session() -> Session | None:
-    """Return the session that model methods share on the bound engine, or None when no engine is bound."""
-    global _session  # noqa: PLW0603
-    if _session is None and _engine is not None:
-        _session = Session(_engine)
-    return _session
+    global _engine, _scope_span
+    _engine, _scope_span = engine, scope_span
 
 
 @contextmanager
@@ -291,6 +285,42 @@ def orm_session(
     return _ScopeCM(engine, new=new, savepoint=savepoint, durable=durable)
 
 
+def _open_scope() -> _Scope | None:
+    """Return the scope that is open in this thread and asyncio task."""
+    scope = _ambient.get()
+    return scope if scope is not None and scope.owner == _owner() else None
+
+
+@contextmanager
+def reading(session: Session | None = None, row: object = None) -> Generator[Session]:
+    """Yield the session a model call reads from.
+
+    It is the first of these that exists: `session`, which the caller passed; the session `row` is in; the session of the
+    open scope; a new one on the bound engine, which closes when the block ends.
+    """
+    found = session
+    if found is None and row is not None:
+        found = cast("Session | None", object_session(row))
+    if found is None and (scope := _open_scope()):
+        found = scope.session
+    if found is not None:
+        yield found
+        return
+    with orm_session() as own:
+        yield own
+
+
+@contextmanager
+def writing(session: Session | None = None, row: object = None) -> Generator[Session]:
+    """Yield the session a model call writes to, chosen as in `reading()`, and flush it.
+
+    Only a session opened for this call is committed (ADR 0001).
+    """
+    with reading(session, row) as writer:
+        yield writer
+        writer.flush()
+
+
 class Scoped:
     """Mixin for a `Repository` subclass that adds `begin()`."""
 
@@ -313,16 +343,15 @@ def on_commit(fn: Callback) -> None:
     A rollback discards it, also when only the savepoint block that registered it rolled back. Outside a scope it runs now.
     A coroutine function needs the outermost scope to be an `async with`, else `TypeError`.
     """
-    scope = _ambient.get()
-    in_scope = scope is not None and scope.owner == _owner()
+    scope = _open_scope()
     if inspect.iscoroutinefunction(fn):
-        if scope is None or not in_scope:
+        if scope is None:
             msg = "outside a scope there is nothing to await a coroutine callback"
             raise TypeError(msg)
         if not scope.is_async:
             msg = "a coroutine callback needs `async with`, but the outermost scope is a plain `with`"
             raise TypeError(msg)
-    if scope is None or not in_scope:
+    if scope is None:
         fn()
         return
     scope.callbacks.append(fn)
