@@ -173,12 +173,16 @@ A change that only touches a link table, such as `post.tags.append(tag)` on a se
 
 ## custom_data
 
-Every model has a `custom_data` attribute that links to one `CustomData` row. It is declared once on the base class with the original form, `Relationship(CustomData, batched=True)`, so `configure()` does not place it. `ModelMeta` builds the per-model link table `<table>_custom_data` when each model class is created, with the same name and columns as before (`<table>_<pk>` and `custom_data_id`). Existing databases need no migration.
+Every model has a `custom_data` attribute that links to one `CustomData` row. It is declared once on the base class with the original form, `Relationship(CustomData)`, so `configure()` does not place it. `ModelMeta` builds the per-model link table `<table>_custom_data` when each model class is created, with the same name and columns as before (`<table>_<pk>` and `custom_data_id`). Existing databases need no migration.
 
-`batched=True` changes how the attribute behaves, not where it is stored.
+Every original-form relationship, `Relationship(Target)`, behaves the same way:
 
 - A read goes through the cohort loader. `row.custom_data` for one row and for 50 rows from the same query costs one extra statement.
 - A write (`row.custom_data = data`, `del row.custom_data`) runs on the owner's session and does not commit it. It joins the caller's transaction, and a rollback discards it. If the owner is in no session, the write joins the open scope, or opens a session and commits it when there is none. See [Which session a model call uses](sessions.md).
+- Assigning `None` or using `del` removes the link and keeps the target row.
+- The value is cached on the row until a commit, a rollback or a refresh. On a row that is in no session it stays cached.
+- A target that is soft-deleted reads as `None`.
+- A row you made yourself and did not save reads as `None`, even when you gave it an existing id.
 - `CustomData` itself has no `custom_data` link table.
 
-`batched` is available on any original-form relationship. It is off by default, so the other original-form relationships keep their old behaviour. The private structure `_BaseModel.__dict__["custom_data"]._links[type(row)]` is unchanged.
+The private structure `_BaseModel.__dict__["custom_data"]._links[type(row)]` is unchanged.

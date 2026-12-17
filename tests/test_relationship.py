@@ -5,15 +5,16 @@ from typing import TYPE_CHECKING, assert_type
 import pytest
 from sqlalchemy import BigInteger, StaticPool
 from sqlalchemy.ext.compiler import compiles
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import herogold.orm
 from herogold.orm.core.model import BaseModel
 from herogold.orm.core.utils import SELF, Relationship, SelfRelationship, get_foreign_key
 from herogold.orm.scopes import orm_session
+from herogold.orm.testing import assert_statements
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 
@@ -102,6 +103,68 @@ def test_self_referential(session: Session) -> None:
     child.parent = parent
     assert child.parent is not None
     assert child.parent.id == parent.id
+
+
+def test_rows_of_one_query_share_the_read(session: Session) -> None:
+    for name in ("a", "b", "c"):
+        owner = HasRel()
+        owner.add()
+        owner.other = Other(name=name)
+    session.commit()
+    session.expunge_all()  # rows that are still held are not loaded again, so they would not share the read
+    owners = session.exec(select(HasRel).order_by(HasRel.id)).all()
+
+    with assert_statements(session.get_bind(), 1):
+        assert [owner.other.name for owner in owners] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("unlink", [lambda owner: setattr(owner, "other", None), lambda owner: delattr(owner, "other")])
+def test_unlink_keeps_the_target(session: Session, unlink: Callable[[HasRel], None]) -> None:
+    owner = HasRel()
+    owner.add()
+    owner.other = Other()
+
+    unlink(owner)
+
+    assert owner.other is None
+    session.expire_all()
+    assert owner.other is None
+    assert Other.count() == 1
+
+
+def test_a_write_stays_in_the_callers_transaction(session: Session) -> None:
+    owner = HasRel()
+    owner.add()
+    session.commit()
+
+    owner.other = Other()
+    session.rollback()
+
+    assert owner.other is None
+    assert Other.count() == 0
+
+
+def test_a_soft_deleted_target_reads_as_none(session: Session) -> None:
+    owner = HasRel()
+    owner.add()
+    owner.other = Other()
+    owner.other.delete()
+    session.commit()
+
+    assert owner.other is None
+
+
+def test_a_detached_target_the_session_already_holds(session: Session) -> None:
+    Other(name="one").add()
+    detached = Other.get(1)
+    session.expunge(detached)
+    held = Other.get(1)
+    owner = HasRel()
+    owner.add()
+
+    owner.other = detached
+
+    assert owner.other is held
 
 
 def test_foreign_key_helper_accepts_generic() -> None:
