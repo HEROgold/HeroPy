@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import gc
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Thread, get_ident
+from typing import Self
 
 import pytest
 
@@ -37,11 +39,17 @@ class Shop:
 class Mailer:
     seen: list[EventData] = field(default_factory=list)
 
-    @subscribe(OrderPlaced)
     def send(self, data: OrderPlaced) -> None:
         self.seen.append(data)
 
     def write(self, data: EventData) -> None:
+        self.seen.append(data)
+
+
+@dataclass
+class AutoMailer(Mailer):
+    @subscribe(OrderPlaced, bus)
+    def hear(self, data: OrderPlaced) -> None:
         self.seen.append(data)
 
 
@@ -61,9 +69,8 @@ def test_object_event_reaches_only_its_own_consumers() -> None:
     assert mailer.seen == [OrderPlaced(1)]
 
 
-def test_registered_consumer_hears_its_event_from_every_object() -> None:
-    mailer = Mailer()
-    bus.register(mailer)
+def test_marked_method_hears_its_event_from_every_object() -> None:
+    mailer = AutoMailer()
     Shop().placed.publish(OrderPlaced(1))
     Shop().placed.publish(OrderPlaced(2))
     bus.publish(UserLeft("x"))
@@ -89,30 +96,27 @@ def test_subscription_includes_subclasses_but_not_base_classes() -> None:
 
 
 def test_consumer_is_called_once_however_often_it_is_subscribed() -> None:
-    shop, mailer = Shop(), Mailer()
-    shop.placed.subscribe(mailer.send)
-    shop.placed.subscribe(mailer.send)
-    bus.register(mailer)
-    bus.register(mailer)
-    bus.subscribe(EventData, mailer.send)  # ty: ignore[invalid-argument-type]
+    shop, mailer = Shop(), AutoMailer()
+    shop.placed.subscribe(mailer.hear)
+    shop.placed.subscribe(mailer.hear)
+    bus.subscribe(OrderPlaced, mailer.hear)
+    bus.subscribe(EventData, mailer.hear)  # ty: ignore[invalid-argument-type]
     shop.placed.publish(OrderPlaced(1))
     assert mailer.seen == [OrderPlaced(1)]
 
 
 def test_equal_subscribers_are_separate_consumers() -> None:
-    first, second = Mailer(), Mailer()
+    first, second = AutoMailer(), AutoMailer()
     assert first == second
-    bus.register(first)
-    bus.register(second)
     bus.publish(OrderPlaced(1))
     assert first.seen == second.seen == [OrderPlaced(1)]
 
 
 def test_failures_are_raised_as_one_group_after_all_consumers_ran() -> None:
-    shop, mailer = Shop(), Mailer()
+    shop = Shop()
     shop.placed.subscribe(fail_value)
     bus.subscribe(OrderPlaced, fail_key)
-    bus.register(mailer)
+    mailer = AutoMailer()
     with pytest.raises(ExceptionGroup) as caught:
         shop.placed.publish(OrderPlaced(1))
     assert [type(e) for e in caught.value.exceptions] == [ValueError, KeyError]
@@ -130,10 +134,9 @@ def test_consumers_run_in_order_with_the_objects_own_first() -> None:
 
 
 def test_unsubscribe_and_unregister_stop_delivery() -> None:
-    shop, mailer = Shop(), Mailer()
+    shop, mailer = Shop(), AutoMailer()
     shop.placed.subscribe(mailer.send)
     bus.subscribe(EventData, mailer.write)
-    bus.register(mailer)
     shop.placed.unsubscribe(mailer.send)
     bus.unsubscribe(EventData, mailer.write)
     bus.unregister(mailer)
@@ -162,20 +165,79 @@ def test_consumer_can_unsubscribe_itself_while_an_event_is_delivered() -> None:
     assert mailer.seen == [OrderPlaced(1), OrderPlaced(1), OrderPlaced(2)]
 
 
-def test_register_rejects_an_object_without_marked_methods() -> None:
-    with pytest.raises(TypeError, match="Shop has no methods marked"):
-        bus.register(Shop())
+def test_bus_does_not_keep_a_marked_object_alive() -> None:
+    mailer = AutoMailer()
+    seen = mailer.seen
+    del mailer
+    gc.collect()
+    bus.publish(OrderPlaced(1))
+    assert seen == []
+    assert bus._subscriptions == []
 
 
-def test_register_subscribes_marked_methods_in_definition_order() -> None:
+def test_copies_of_a_marked_object_are_subscribed_too() -> None:
+    copied = deepcopy(AutoMailer())
+    bus.publish(OrderPlaced(1))
+    assert copied.seen == [OrderPlaced(1)]
+
+
+def test_slotted_dataclass_needs_a_weakref_slot() -> None:
+    @dataclass(slots=True)
+    class Without:
+        @subscribe(OrderPlaced, bus)
+        def hear(self, data: OrderPlaced) -> None: ...
+
+    @dataclass(slots=True, weakref_slot=True)
+    class With:
+        seen: list[EventData] = field(default_factory=list)
+
+        @subscribe(OrderPlaced, bus)
+        def hear(self, data: OrderPlaced) -> None:
+            self.seen.append(data)
+
+    with pytest.raises(TypeError, match="Without can't be weakly referenced"):
+        Without()
+    mailer = With()
+    bus.publish(OrderPlaced(1))
+    assert mailer.seen == [OrderPlaced(1)]
+
+
+def test_marked_class_is_created_like_any_other() -> None:
+    class Marked:
+        @subscribe(OrderPlaced, bus)
+        def hear(self, data: OrderPlaced) -> None: ...
+
+    class Numbered:
+        def __new__(cls, number: int) -> Self:
+            self = super().__new__(cls)
+            self.number = number
+            return self
+
+    class Both(Marked, Numbered):
+        pass
+
+    class Own(Numbered):
+        def __new__(cls, number: int) -> Self:
+            return super().__new__(cls, number + 1)
+
+        @subscribe(OrderPlaced, bus)
+        def hear(self, data: OrderPlaced) -> None: ...
+
+    assert Both(1).number == 1
+    assert Own(1).number == 2
+    with pytest.raises(TypeError, match=r"Marked\(\) takes no arguments"):
+        Marked(1)  # ty: ignore[too-many-positional-arguments]
+
+
+def test_creating_an_object_subscribes_marked_methods_in_definition_order() -> None:
     calls: list[str] = []
 
     class Base:
-        @subscribe(OrderPlaced)
+        @subscribe(OrderPlaced, bus)
         def zulu(self, _data: OrderPlaced) -> None:
             calls.append("zulu")
 
-        @subscribe(OrderPlaced)
+        @subscribe(OrderPlaced, bus)
         def dropped(self, _data: OrderPlaced) -> None:
             calls.append("dropped")
 
@@ -183,13 +245,14 @@ def test_register_subscribes_marked_methods_in_definition_order() -> None:
         def dropped(self, _data: OrderPlaced) -> None:
             calls.append("unmarked override")
 
-        @subscribe(OrderPlaced)
+        @subscribe(OrderPlaced, bus)
         def alpha(self, _data: OrderPlaced) -> None:
             calls.append("alpha")
 
-    bus.register(Child())
+    child = Child()
     bus.publish(OrderPlaced(1))
     assert calls == ["zulu", "alpha"]
+    del child
 
 
 def test_event_read_on_the_class_is_the_declaration() -> None:
@@ -247,4 +310,4 @@ def test_consumers_run_in_the_publishing_thread() -> None:
 
 @pytest.fixture(autouse=True)
 def _empty_bus() -> None:
-    bus._consumers.clear()
+    bus._subscriptions.clear()

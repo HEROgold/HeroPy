@@ -36,6 +36,11 @@ class Mailer:
     async def later(self, data: OrderPlaced) -> None: ...
 
 
+class OwnBus:
+    @subscribe(EventData, bus=EventBus())
+    def write(self, data: EventData) -> None: ...
+
+
 class WrongMark:
     @subscribe(OrderPlaced)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
     def left(self, data: UserLeft) -> None: ...

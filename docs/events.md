@@ -13,14 +13,23 @@
 
 | You want | Write |
 | --- | --- |
+| One kind of event from any object | `@subscribe(OrderPlaced)` above the method |
+| Every event | `@subscribe(EventData)` above the method |
 | One event of one object | `shop.placed.subscribe(mailer.send)` |
-| One kind of event from any object | `default_bus.subscribe(OrderPlaced, mailer.send)` |
-| All methods of an object marked with `@subscribe(...)` | `default_bus.register(mailer)` |
-| Every event | `default_bus.subscribe(EventData, audit_log.write)` |
+| A function, a lambda or a class you can't edit | `default_bus.subscribe(OrderPlaced, print)` |
 
 An object's event always reaches the bus too. A consumer that is subscribed in several places is called once per event.
 
-A subscription holds its consumer in memory. Call `unsubscribe` or `unregister` when the consumer is no longer needed.
+## When a subscription starts and ends
+
+| Subscribed with | Starts | Ends |
+| --- | --- | --- |
+| `@subscribe(...)` | When an object of the class is created, just before its `__init__` runs | When nothing else refers to the object, or at `bus.unregister(mailer)` |
+| `.subscribe(...)` | At the call | At `unsubscribe`. Until then the bus or event keeps the consumer in memory |
+
+Keep a reference to an object that uses `@subscribe`. A bare `Mailer()` that nothing stores hears no events.
+
+Declaring `placed = Event[OrderPlaced]()` subscribes nothing. The publisher only looks up the consumers when it calls `publish`.
 
 ## When a consumer fails
 
@@ -71,9 +80,16 @@ bus = EventBus()
 
 class Shop:
     placed = Event[OrderPlaced](bus)
+
+class Mailer:
+    @subscribe(OrderPlaced, bus)
+    def send(self, data: OrderPlaced) -> None: ...
 ```
 
 ## Limits
 
-- A class with `__slots__` needs `"__dict__"` in them, because each object stores its consumers there.
-- `copy.deepcopy` gives the copy the same bus and no consumers of its own. `copy.copy` shares the consumers with the original.
+- A class with `__slots__` that declares an `Event` needs `"__dict__"` in them, because each object stores its consumers there.
+- A class with `__slots__` that uses `@subscribe` needs `"__weakref__"` in them. For a dataclass, write `@dataclass(slots=True, weakref_slot=True)`.
+- `@subscribe` goes above any other decorator on the method.
+- `inspect.signature` shows `(*args, **kwargs)` for a class that uses `@subscribe`.
+- `copy.deepcopy` gives the copy the same bus and no consumers of its own. `copy.copy` shares the consumers with the original. Either copy is subscribed by `@subscribe` like any new object.
