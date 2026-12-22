@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass, field
+from threading import Thread, get_ident
+
+import pytest
+
+from herogold.events import Event, EventBus, EventData, default_bus, subscribe
+
+
+@dataclass(frozen=True)
+class OrderPlaced(EventData):
+    order_id: int
+
+
+@dataclass(frozen=True)
+class RushOrderPlaced(OrderPlaced):
+    pass
+
+
+@dataclass(frozen=True)
+class UserLeft(EventData):
+    name: str
+
+
+bus = EventBus()
+
+
+@dataclass(frozen=True)
+class Shop:
+    title: str = "shop"
+    placed = Event[OrderPlaced](bus)
+
+
+@dataclass
+class Mailer:
+    seen: list[EventData] = field(default_factory=list)
+
+    @subscribe(OrderPlaced)
+    def send(self, data: OrderPlaced) -> None:
+        self.seen.append(data)
+
+    def write(self, data: EventData) -> None:
+        self.seen.append(data)
+
+
+def fail_value(data: EventData) -> None:
+    raise ValueError(data)
+
+
+def fail_key(data: EventData) -> None:
+    raise KeyError(data)
+
+
+def test_object_event_reaches_only_its_own_consumers() -> None:
+    shop, other, mailer = Shop(), Shop(), Mailer()
+    shop.placed.subscribe(mailer.send)
+    shop.placed.publish(OrderPlaced(1))
+    other.placed.publish(OrderPlaced(2))
+    assert mailer.seen == [OrderPlaced(1)]
+
+
+def test_registered_consumer_hears_its_event_from_every_object() -> None:
+    mailer = Mailer()
+    bus.register(mailer)
+    Shop().placed.publish(OrderPlaced(1))
+    Shop().placed.publish(OrderPlaced(2))
+    bus.publish(UserLeft("x"))
+    assert mailer.seen == [OrderPlaced(1), OrderPlaced(2)]
+
+
+def test_event_data_subscription_hears_every_event() -> None:
+    log = Mailer()
+    bus.subscribe(EventData, log.write)
+    Shop().placed.publish(OrderPlaced(1))
+    bus.publish(UserLeft("x"))
+    assert log.seen == [OrderPlaced(1), UserLeft("x")]
+
+
+def test_subscription_includes_subclasses_but_not_base_classes() -> None:
+    orders, rush = Mailer(), Mailer()
+    bus.subscribe(OrderPlaced, orders.write)
+    bus.subscribe(RushOrderPlaced, rush.write)
+    bus.publish(OrderPlaced(1))
+    bus.publish(RushOrderPlaced(2))
+    assert orders.seen == [OrderPlaced(1), RushOrderPlaced(2)]
+    assert rush.seen == [RushOrderPlaced(2)]
+
+
+def test_consumer_is_called_once_however_often_it_is_subscribed() -> None:
+    shop, mailer = Shop(), Mailer()
+    shop.placed.subscribe(mailer.send)
+    shop.placed.subscribe(mailer.send)
+    bus.register(mailer)
+    bus.register(mailer)
+    bus.subscribe(EventData, mailer.send)  # ty: ignore[invalid-argument-type]
+    shop.placed.publish(OrderPlaced(1))
+    assert mailer.seen == [OrderPlaced(1)]
+
+
+def test_equal_subscribers_are_separate_consumers() -> None:
+    first, second = Mailer(), Mailer()
+    assert first == second
+    bus.register(first)
+    bus.register(second)
+    bus.publish(OrderPlaced(1))
+    assert first.seen == second.seen == [OrderPlaced(1)]
+
+
+def test_failures_are_raised_as_one_group_after_all_consumers_ran() -> None:
+    shop, mailer = Shop(), Mailer()
+    shop.placed.subscribe(fail_value)
+    bus.subscribe(OrderPlaced, fail_key)
+    bus.register(mailer)
+    with pytest.raises(ExceptionGroup) as caught:
+        shop.placed.publish(OrderPlaced(1))
+    assert [type(e) for e in caught.value.exceptions] == [ValueError, KeyError]
+    assert mailer.seen == [OrderPlaced(1)]
+
+
+def test_consumers_run_in_order_with_the_objects_own_first() -> None:
+    calls: list[str] = []
+    shop = Shop()
+    bus.subscribe(EventData, lambda _: calls.append("bus 1"))
+    bus.subscribe(OrderPlaced, lambda _: calls.append("bus 2"))
+    shop.placed.subscribe(lambda _: calls.append("own"))
+    shop.placed.publish(OrderPlaced(1))
+    assert calls == ["own", "bus 1", "bus 2"]
+
+
+def test_unsubscribe_and_unregister_stop_delivery() -> None:
+    shop, mailer = Shop(), Mailer()
+    shop.placed.subscribe(mailer.send)
+    bus.subscribe(EventData, mailer.write)
+    bus.register(mailer)
+    shop.placed.unsubscribe(mailer.send)
+    bus.unsubscribe(EventData, mailer.write)
+    bus.unregister(mailer)
+    shop.placed.publish(OrderPlaced(1))
+    assert mailer.seen == []
+
+
+def test_unsubscribing_an_unknown_consumer_does_nothing() -> None:
+    mailer = Mailer()
+    Shop().placed.unsubscribe(mailer.send)
+    bus.unsubscribe(OrderPlaced, mailer.send)
+    bus.unregister(mailer)
+
+
+def test_consumer_can_unsubscribe_itself_while_an_event_is_delivered() -> None:
+    mailer = Mailer()
+
+    def once(data: OrderPlaced) -> None:
+        mailer.send(data)
+        bus.unsubscribe(OrderPlaced, once)
+
+    bus.subscribe(OrderPlaced, once)
+    bus.subscribe(OrderPlaced, mailer.write)
+    bus.publish(OrderPlaced(1))
+    bus.publish(OrderPlaced(2))
+    assert mailer.seen == [OrderPlaced(1), OrderPlaced(1), OrderPlaced(2)]
+
+
+def test_register_rejects_an_object_without_marked_methods() -> None:
+    with pytest.raises(TypeError, match="Shop has no methods marked"):
+        bus.register(Shop())
+
+
+def test_register_subscribes_marked_methods_in_definition_order() -> None:
+    calls: list[str] = []
+
+    class Base:
+        @subscribe(OrderPlaced)
+        def zulu(self, _data: OrderPlaced) -> None:
+            calls.append("zulu")
+
+        @subscribe(OrderPlaced)
+        def dropped(self, _data: OrderPlaced) -> None:
+            calls.append("dropped")
+
+    class Child(Base):
+        def dropped(self, _data: OrderPlaced) -> None:
+            calls.append("unmarked override")
+
+        @subscribe(OrderPlaced)
+        def alpha(self, _data: OrderPlaced) -> None:
+            calls.append("alpha")
+
+    bus.register(Child())
+    bus.publish(OrderPlaced(1))
+    assert calls == ["zulu", "alpha"]
+
+
+def test_event_read_on_the_class_is_the_declaration() -> None:
+    assert isinstance(Shop.placed, Event)
+
+
+def test_event_cannot_be_assigned() -> None:
+    class Plain:
+        placed = Event[OrderPlaced](bus)
+
+    with pytest.raises(AttributeError, match="placed"):
+        Plain().placed = 1  # ty: ignore[invalid-assignment]
+
+
+def test_slots_without_dict_are_rejected() -> None:
+    class Slotted:
+        __slots__ = ()
+        placed = Event[OrderPlaced](bus)
+
+    with pytest.raises(TypeError, match="Slotted needs a __dict__"):
+        _ = Slotted().placed
+
+
+def test_deepcopy_keeps_the_bus_and_drops_the_objects_consumers() -> None:
+    shop, mailer, log = Shop(), Mailer(), Mailer()
+    shop.placed.subscribe(mailer.send)
+    bus.subscribe(EventData, log.write)
+    deepcopy(shop).placed.publish(OrderPlaced(1))
+    assert mailer.seen == []
+    assert log.seen == [OrderPlaced(1)]
+
+
+def test_events_use_default_bus_unless_given_another() -> None:
+    class Plain:
+        placed = Event[OrderPlaced]()
+
+    log = Mailer()
+    default_bus.subscribe(EventData, log.write)
+    try:
+        Shop().placed.publish(OrderPlaced(1))
+        Plain().placed.publish(OrderPlaced(2))
+    finally:
+        default_bus.unsubscribe(EventData, log.write)
+    assert log.seen == [OrderPlaced(2)]
+
+
+def test_consumers_run_in_the_publishing_thread() -> None:
+    threads: list[int] = []
+    bus.subscribe(EventData, lambda _: threads.append(get_ident()))
+    worker = Thread(target=lambda: Shop().placed.publish(OrderPlaced(1)))
+    worker.start()
+    worker.join()
+    assert threads == [worker.ident]
+
+
+@pytest.fixture(autouse=True)
+def _empty_bus() -> None:
+    bus._consumers.clear()

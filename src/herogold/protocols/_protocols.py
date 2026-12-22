@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
-from herogold.errors import with_exception_group
 from herogold.supports import SupportsDelete, SupportsGet, SupportsSet
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable
 
 
 @runtime_checkable
@@ -86,15 +85,14 @@ class NonDataDescriptor[Value, Owner](
     """Non-Data Descriptor: Resolves if __get__ is present WITHOUT __set__ or __delete__."""
 
 
-class Event[**P, Return](Protocol):
-    """An event protocol that allows subscribing and unsubscribing to events."""
+class Event[Data](Protocol):
+    """An event that consumers can subscribe to. :class:`herogold.events.BoundEvent` implements it."""
 
-    def subscribe(self, consumer: Callable[P, Return]) -> None:
+    def subscribe(self, consumer: Callable[[Data], None]) -> None:
         """Subscribe a consumer to the event."""
 
-    def unsubscribe(self, consumer: Callable[P, Return]) -> None:
+    def unsubscribe(self, consumer: Callable[[Data], None]) -> None:
         """Unsubscribe a consumer from the event."""
 
-    @with_exception_group
-    def notify(self, *args: P.args, **kwargs: P.kwargs) -> Iterable[Return | Exception]:
-        """Notify all subscribed consumers of the event."""
+    def publish(self, data: Data) -> None:
+        """Call every subscribed consumer, then raise an ``ExceptionGroup`` if any of them failed."""
