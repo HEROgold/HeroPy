@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +12,8 @@ from herogold.orm.core.model import BaseModel
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+_SEEDED_AT = datetime(2020, 1, 1, tzinfo=UTC)  # in the past: a coarse clock can give the seed and the update the same time
 
 
 class BatchSale(BaseModel, table=True):
@@ -92,7 +95,7 @@ def test_an_unloaded_column_is_left_alone(session: Session) -> None:
 
 
 def _seed(session: Session, total: int) -> None:
-    session.add_all(BatchSale(id=i) for i in range(1, total + 1))
+    session.add_all(BatchSale(id=i, updated_at=_SEEDED_AT) for i in range(1, total + 1))
     session.commit()
 
 
