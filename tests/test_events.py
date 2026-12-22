@@ -194,7 +194,7 @@ def test_bus_does_not_keep_a_marked_object_alive() -> None:
     gc.collect()
     bus.publish(OrderPlaced(1))
     assert seen == []
-    assert bus._subscriptions == []
+    assert bus._consumers._subscriptions == []
 
 
 def test_copies_of_a_marked_object_are_subscribed_too() -> None:
@@ -332,4 +332,4 @@ def test_consumers_run_in_the_publishing_thread() -> None:
 
 @pytest.fixture(autouse=True)
 def _empty_bus() -> None:
-    bus._subscriptions.clear()
+    bus._consumers._subscriptions.clear()

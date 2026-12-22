@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Never, Self, overload
 
 from ._bus import EventBus, default_bus
+from ._consumers import ConsumerList
 from ._data import EventData
 
 if TYPE_CHECKING:
@@ -54,7 +55,7 @@ class BoundEvent[Data: EventData]:
     def __init__(self, bus: EventBus) -> None:
         """Create an event without consumers that publishes through ``bus``."""
         self._bus = bus
-        self._consumers: list[Consumer[Data]] = []
+        self._consumers = ConsumerList()
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         """Return an event on the same bus without consumers, for the copied object."""
@@ -62,17 +63,15 @@ class BoundEvent[Data: EventData]:
 
     def subscribe(self, consumer: Consumer[Data]) -> None:
         """Call ``consumer`` when this object publishes. Subscribing it again changes nothing."""
-        if consumer not in self._consumers:
-            self._consumers.append(consumer)
+        self._consumers.add(EventData, consumer)
 
     def unsubscribe(self, consumer: Consumer[Data]) -> None:
         """Undo :meth:`subscribe`. Does nothing if ``consumer`` isn't subscribed."""
-        if consumer in self._consumers:
-            self._consumers.remove(consumer)
+        self._consumers.remove(EventData, consumer)
 
     def publish(self, data: Data) -> Published | PublishFailed:
         """Call this object's consumers, then the bus's consumers of ``data``. Each one is called once.
 
         Sync and async consumers run as described in :meth:`EventBus.publish`, which also explains what this returns.
         """
-        return self._bus._publish_to(data, self._consumers)  # noqa: SLF001 # Private to this package.
+        return self._bus._publish_to(data, self._consumers.that_hear(data))  # noqa: SLF001 # Private to this package.
