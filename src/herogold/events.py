@@ -40,12 +40,12 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
-from inspect import getattr_static, iscoroutine
+from inspect import getattr_static
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Never, Protocol, Self, cast, overload
 from weakref import WeakMethod
 
-from herogold.errors import HerogoldError, with_exception
+from herogold.errors import HerogoldError, _return_exception
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
@@ -68,7 +68,7 @@ __all__ = [
 logger = getLogger(__name__)
 
 type Consumer[Data] = Callable[[Data], Coroutine[Any, Any, None] | None]
-type _Result = asyncio.Task[Exception | None] | Exception | None
+type _Result = asyncio.Task[None] | Exception | None
 """What one consumer came to: its running task, its failure, or ``None``."""
 
 _MARK = "_herogold_event"
@@ -130,7 +130,7 @@ class EventBus:
     def __init__(self) -> None:
         """Create a bus without consumers."""
         self._subscriptions: list[_Subscription] = []
-        self._running: dict[asyncio.Task[Exception | None], Consumer[Any]] = {}
+        self._running: dict[asyncio.Task[None], Consumer[Any]] = {}
 
     def subscribe[Data: EventData](self, event: type[Data], consumer: Consumer[Data]) -> None:
         """Call ``consumer`` for every ``event`` and its subclasses, so ``EventData`` means every event.
@@ -223,23 +223,22 @@ class EventBus:
                 consumers.append(consumer)
 
         # Calling an async consumer only makes its coroutine, so every sync consumer is done before any task starts.
-        returned = [with_exception(consumer)(data) for consumer in consumers]
-        results: list[_Result] = [
-            self._start(value, consumer, data) if iscoroutine(value) else cast("Exception | None", value)
-            for consumer, value in zip(consumers, returned, strict=True)
+        returned = [(consumer, _return_exception(consumer, data)) for consumer in consumers]
+        results = [
+            self._start(value, consumer, data) if isinstance(value, Coroutine) else value for consumer, value in returned
         ]
         for consumer, result in zip(consumers, results, strict=True):
             if isinstance(result, Exception):
                 self._fail(data, consumer, result)
         return _outcome(results)
 
-    def _start(self, coroutine: Coroutine[Any, Any, Any], consumer: Consumer[Any], data: EventData) -> _Result:
+    def _start(self, coroutine: Coroutine[Any, Any, None], consumer: Consumer[Any], data: EventData) -> _Result:
         loop = _running_loop()
         if loop is None:
             coroutine.close()
             return RuntimeError(f"{_name(consumer)} is async, so it needs a running event loop")
 
-        def finish(task: asyncio.Task[Exception | None]) -> None:
+        def finish(task: asyncio.Task[None]) -> None:
             del self._running[task]
             if not task.cancelled() and (error := _task_result(task)):
                 self._fail(data, consumer, error)
@@ -255,7 +254,7 @@ class EventBus:
             _report(consumer, ExceptionGroup("a consumer of ConsumerFailed failed", [error, data.error]))
             return
         self._route(ConsumerFailed(data, consumer, error), ())
-        if not any(s.event is ConsumerFailed and s.consumer() for s in tuple(self._subscriptions)):
+        if not any(s.event is ConsumerFailed and s.consumer() is not None for s in tuple(self._subscriptions)):
             _report(consumer, error)
 
 
@@ -435,13 +434,11 @@ def _outcome(results: list[_Result]) -> Published | PublishFailed:
     return outcome
 
 
-def _task_result(task: asyncio.Task[Exception | None]) -> Exception | None:
+def _task_result(task: asyncio.Task[None]) -> Exception | None:
     """Return the failure of a finished task."""
     if task.cancelled():
         return ConsumerCancelled("the consumer was cancelled before it finished")
-    # with_exception returns the error of an async function, but a lambda that returns a coroutine raises it.
-    error = task.exception()
-    return cast("Exception", error) if error else task.result()
+    return cast("Exception | None", task.exception())
 
 
 def _report(consumer: Consumer[Any], error: Exception) -> None:
