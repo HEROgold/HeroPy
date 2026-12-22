@@ -96,5 +96,5 @@ class Event[**P, Return](Protocol):
         """Unsubscribe a consumer from the event."""
 
     @with_exception_group
-    def notify(self, *args: P.args, **kwargs: P.kwargs) -> Iterable[Return | Exception]:
+    def publish(self, *args: P.args, **kwargs: P.kwargs) -> Iterable[Return | Exception]:
         """Notify all subscribed consumers of the event."""

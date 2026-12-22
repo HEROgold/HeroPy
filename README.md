@@ -6,6 +6,10 @@ A single package containing personal utilities.
 
 `herogold.dispatch` has a `singledispatch` that is about 1.5x faster than the one in `functools`, and a `multidispatch` for several arguments that is about 3.5x faster than `multimethod.multidispatch` on a repeated call with two arguments. The [dispatch README](src/herogold/dispatch/README.md) has an example and all measurements.
 
+## Events
+
+`herogold.events` lets any class declare, publish and subscribe to typed events. Every event goes through a bus, so a logger can listen to all of them. The [events guide](docs/events.md) covers subscribing, failures and threads.
+
 ## Python 3.15
 
 Source: [What's new in Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html). The package supports Python 3.12 and newer, so 3.15 syntax cannot appear in any module that must import on 3.12.
