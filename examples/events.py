@@ -23,7 +23,9 @@ class Shop:
     placed = Event[OrderPlaced]()
 
     def order(self, order_id: int) -> None:
-        self.placed.publish(OrderPlaced(order_id))
+        outcome = self.placed.publish(OrderPlaced(order_id))
+        if isinstance(outcome, ExceptionGroup):
+            print(f"{self.name}: order {order_id} had failures:", outcome.exceptions)
 
 
 class Mailer:
@@ -32,7 +34,9 @@ class Mailer:
     @subscribe(OrderPlaced)  # from any object
     def send(self, data: OrderPlaced) -> None:
         print("mailer: order", data.order_id)
-        self.sent.publish(MailSent(data.order_id))
+        outcome = self.sent.publish(MailSent(data.order_id))
+        if isinstance(outcome, ExceptionGroup):
+            raise outcome  # Hands the failures to whoever published OrderPlaced.
 
 
 @dataclass

@@ -112,15 +112,37 @@ def test_equal_subscribers_are_separate_consumers() -> None:
     assert first.seen == second.seen == [OrderPlaced(1)]
 
 
-def test_failures_are_raised_as_one_group_after_all_consumers_ran() -> None:
+def test_failures_are_returned_as_one_group_after_all_consumers_ran() -> None:
     shop = Shop()
     shop.placed.subscribe(fail_value)
     bus.subscribe(OrderPlaced, fail_key)
     mailer = AutoMailer()
-    with pytest.raises(ExceptionGroup) as caught:
-        shop.placed.publish(OrderPlaced(1))
-    assert [type(e) for e in caught.value.exceptions] == [ValueError, KeyError]
+    outcome = shop.placed.publish(OrderPlaced(1))
+    assert isinstance(outcome, ExceptionGroup)
+    assert [type(e) for e in outcome.exceptions] == [ValueError, KeyError]
     assert mailer.seen == [OrderPlaced(1)]
+
+
+def test_publish_returns_no_group_when_every_consumer_succeeds() -> None:
+    shop, mailer = Shop(), Mailer()
+    shop.placed.subscribe(mailer.send)
+    assert shop.placed.publish(OrderPlaced(1)) == [None]
+    assert bus.publish(OrderPlaced(1)) == []
+
+
+def test_consumer_can_raise_the_group_of_an_event_it_publishes() -> None:
+    def leave(_data: OrderPlaced) -> None:
+        outcome = bus.publish(UserLeft("x"))
+        if isinstance(outcome, ExceptionGroup):
+            raise outcome
+
+    bus.subscribe(OrderPlaced, leave)
+    bus.subscribe(UserLeft, fail_value)
+    outcome = bus.publish(OrderPlaced(1))
+    assert isinstance(outcome, ExceptionGroup)
+    [nested] = outcome.exceptions
+    assert isinstance(nested, ExceptionGroup)
+    assert [type(e) for e in nested.exceptions] == [ValueError]
 
 
 def test_consumers_run_in_order_with_the_objects_own_first() -> None:

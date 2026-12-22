@@ -5,6 +5,7 @@ Each ``ignore`` comment marks a line that must be an error.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, assert_type
 
@@ -49,10 +50,11 @@ class WrongMark:
 def correct_use(shop: Shop, mailer: Mailer, bus: EventBus) -> None:
     assert_type(shop.placed, BoundEvent[OrderPlaced])
     assert_type(Shop.placed, Event[OrderPlaced])
-    _event: protocols.Event[OrderPlaced] = shop.placed
+    _event: protocols.Event[[OrderPlaced], None] = shop.placed
     shop.placed.subscribe(mailer.send)
     shop.placed.subscribe(mailer.write)
-    shop.placed.publish(OrderPlaced(1))
+    assert_type(shop.placed.publish(OrderPlaced(1)), Iterable[None] | ExceptionGroup[Exception])
+    assert_type(bus.publish(OrderPlaced(1)), Iterable[None] | ExceptionGroup[Exception])
     bus.subscribe(OrderPlaced, mailer.send)
     bus.subscribe(EventData, mailer.write)
 
@@ -63,4 +65,5 @@ def wrong_use(shop: Shop, mailer: Mailer, bus: EventBus) -> None:
     shop.placed.publish(UserLeft("x"))  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
     shop.placed = BoundEvent[OrderPlaced](default_bus)  # ty: ignore[invalid-assignment]  # pyrefly: ignore [bad-argument-type]
     bus.subscribe(OrderPlaced, mailer.left)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
+    list(shop.placed.publish(OrderPlaced(1)))  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
     bus.publish(5)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]

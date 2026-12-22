@@ -88,14 +88,15 @@ class EventBus:
         for event, _, consumer in _marked_consumers(subscriber):
             self.unsubscribe(event, consumer)
 
-    def publish(self, data: EventData) -> None:
+    def publish(self, data: EventData) -> Iterable[None] | ExceptionGroup[Exception]:
         """Call every consumer of ``data`` in the order they subscribed.
 
-        Raises:
-            ExceptionGroup: After all consumers ran, with the exception of each one that failed.
+        Returns:
+            An ``ExceptionGroup`` with the exception of each consumer that failed, or else one ``None`` per consumer.
+            It is returned rather than raised, so check for it.
 
         """
-        self._route(data, ())
+        return self._route(data, ())
 
     def _subscribe_weakly(self, event: type[EventData], consumer: MethodType) -> None:
         """Subscribe a bound method until its object is gone."""
@@ -114,7 +115,11 @@ class EventBus:
         with suppress(ValueError):  # Already unsubscribed.
             self._subscriptions.remove(subscription)
 
-    def _route[Data: EventData](self, data: Data, own_consumers: Iterable[Consumer[Data]]) -> None:
+    def _route[Data: EventData](
+        self,
+        data: Data,
+        own_consumers: Iterable[Consumer[Data]],
+    ) -> Iterable[None] | ExceptionGroup[Exception]:
         """Call ``own_consumers``, then the consumers on this bus. Each one is called once."""
         consumers: list[Consumer[Data]] = list(own_consumers)
         for subscription in tuple(self._subscriptions):
@@ -123,9 +128,8 @@ class EventBus:
             consumer = subscription.consumer()
             if consumer is not None and consumer not in consumers:
                 consumers.append(consumer)
-        outcome = _call_all(data, consumers)
-        if isinstance(outcome, ExceptionGroup):
-            raise outcome
+        # with_exception_group takes the exceptions out of the values, but ty can't infer that.
+        return cast("Iterable[None] | ExceptionGroup[Exception]", _call_all(data, consumers))
 
 
 class SubscribeDecorator[Data: EventData](Protocol):
@@ -137,7 +141,10 @@ class SubscribeDecorator[Data: EventData](Protocol):
 
 
 class BoundEvent[Data: EventData]:
-    """The event of one object. You get it by reading an :class:`Event` attribute."""
+    """The event of one object. You get it by reading an :class:`Event` attribute.
+
+    It implements ``herogold.protocols.Event[[Data], None]``.
+    """
 
     def __init__(self, bus: EventBus) -> None:
         """Create an event without consumers that publishes through ``bus``."""
@@ -158,14 +165,15 @@ class BoundEvent[Data: EventData]:
         if consumer in self._consumers:
             self._consumers.remove(consumer)
 
-    def publish(self, data: Data) -> None:
+    def publish(self, data: Data) -> Iterable[None] | ExceptionGroup[Exception]:
         """Call this object's consumers, then the bus's consumers of ``data``. Each one is called once.
 
-        Raises:
-            ExceptionGroup: After all consumers ran, with the exception of each one that failed.
+        Returns:
+            An ``ExceptionGroup`` with the exception of each consumer that failed, or else one ``None`` per consumer.
+            It is returned rather than raised, so check for it.
 
         """
-        self._bus._route(data, self._consumers)  # noqa: SLF001 # _route is private to this module.
+        return self._bus._route(data, self._consumers)  # noqa: SLF001 # _route is private to this module.
 
 
 default_bus = EventBus()
