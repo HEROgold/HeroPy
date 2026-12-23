@@ -182,7 +182,10 @@ def test_consumers_cancelled_before_their_first_step_leave_no_warning() -> None:
     bus.subscribe(Edited, counter.save, limit=1)
 
     async def main() -> None:
-        bus.publish(Edited(1))  # asyncio.run cancels it before it gets to run.
+        bus.publish(Edited(1))
+        for task in asyncio.all_tasks() - {asyncio.current_task()}:
+            task.cancel()
+        assert await bus.join() == []
 
     asyncio.run(main())
     gc.collect()
