@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from sqlalchemy.engine.base import Engine
+from sqlalchemy.engine.base import Connection
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
@@ -7,11 +9,11 @@ from sqlalchemy.pool import StaticPool
 from herogold.orm import assert_statements, count_statements
 
 
-def _engine():
+def _engine() -> Engine:
     return create_engine("sqlite://", poolclass=StaticPool)
 
 
-def test_counts_statements_in_block():
+def test_counts_statements_in_block() -> None:
     engine = _engine()
     with engine.connect() as conn, count_statements(engine) as counter:
         conn.execute(text("CREATE TABLE t (id INTEGER)"))
@@ -23,7 +25,7 @@ def test_counts_statements_in_block():
     assert len(counter.statements) == 3
 
 
-def test_ignores_statements_outside_block():
+def test_ignores_statements_outside_block() -> None:
     engine = _engine()
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
@@ -34,7 +36,7 @@ def test_ignores_statements_outside_block():
     assert counter.statements == ["SELECT 2"]
 
 
-def test_listener_removed_after_exit():
+def test_listener_removed_after_exit() -> None:
     engine = _engine()
     with engine.connect() as conn:
         with count_statements(engine) as counter:
@@ -43,11 +45,11 @@ def test_listener_removed_after_exit():
     assert counter.count == 0
 
 
-def test_listener_removed_after_exception():
+def test_listener_removed_after_exception() -> None:
     engine = _engine()
     counters = []
 
-    def fail_inside_block(conn):
+    def fail_inside_block(conn: Connection):
         with count_statements(engine) as counter:
             counters.append(counter)
             conn.execute(text("SELECT 1"))
@@ -61,17 +63,17 @@ def test_listener_removed_after_exception():
     assert counters[0].statements == ["SELECT 1"]
 
 
-def test_assert_statements_passes_on_match():
+def test_assert_statements_passes_on_match() -> None:
     engine = _engine()
     with engine.connect() as conn, assert_statements(engine, 2):
         conn.execute(text("SELECT 1"))
         conn.execute(text("SELECT 2"))
 
 
-def test_assert_statements_message_lists_statements():
+def test_assert_statements_message_lists_statements() -> None:
     engine = _engine()
 
-    def run_two(conn):
+    def run_two(conn: Connection) -> None:
         with assert_statements(engine, 1):
             conn.execute(text("SELECT 1"))
             conn.execute(text("SELECT 2"))
@@ -85,7 +87,7 @@ def test_assert_statements_message_lists_statements():
     assert "SELECT 2" in message
 
 
-def test_assert_statements_does_not_mask_block_exception():
+def test_assert_statements_does_not_mask_block_exception() -> None:
     engine = _engine()
     msg = "boom"
     with pytest.raises(RuntimeError), assert_statements(engine, 5):

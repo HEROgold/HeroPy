@@ -1,3 +1,4 @@
+# skylos-ignore-file
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, Self, SupportsAbs, runtime_checkable
