@@ -44,10 +44,10 @@ class OwnBus:
 
 
 class WrongMark:
-    @subscribe(OrderPlaced)  # pyrefly: ignore[bad-argument-type]
+    @subscribe(OrderPlaced)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
     def left(self, data: UserLeft) -> None: ...
 
-    @subscribe(OrderPlaced)  # pyrefly: ignore[bad-argument-type]
+    @subscribe(OrderPlaced)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
     async def left_later(self, data: UserLeft) -> None: ...
 
 
@@ -70,12 +70,12 @@ async def correct_await(shop: Shop) -> None:
 
 
 def wrong_use(shop: Shop, mailer: Mailer, bus: EventBus[OrderPlaced]) -> None:
-    shop.placed.subscribe(mailer.left)  # pyrefly: ignore[bad-argument-type]
-    shop.placed.subscribe(mailer.left_later)  # pyrefly: ignore[bad-argument-type]
-    bus.subscribe(OrderPlaced, mailer.left_later)  # pyrefly: ignore[bad-argument-type]
-    shop.placed.publish(UserLeft("x"))  # pyrefly: ignore[bad-argument-type]
-    shop.placed = BoundEvent[OrderPlaced](default_bus)  # pyrefly: ignore[bad-argument-type]
-    bus.subscribe(OrderPlaced, mailer.left)  # pyrefly: ignore[bad-argument-type]
+    shop.placed.subscribe(mailer.left)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
+    shop.placed.subscribe(mailer.left_later)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
+    bus.subscribe(OrderPlaced, mailer.left_later)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
+    shop.placed.publish(UserLeft("x"))  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
+    shop.placed = BoundEvent[OrderPlaced](default_bus)  # ty: ignore[invalid-assignment, invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
+    bus.subscribe(OrderPlaced, mailer.left)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
 
-    list(shop.placed.publish(OrderPlaced(1)))  # pyrefly: ignore[bad-argument-type]
-    bus.publish(5)  # pyrefly: ignore[bad-argument-type]
+    list(shop.placed.publish(OrderPlaced(1)))  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
+    bus.publish(5)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore[bad-argument-type]
