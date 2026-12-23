@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from sqlalchemy.engine.base import Engine
-from sqlalchemy.engine.base import Connection
+from typing import TYPE_CHECKING
+
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
 from herogold.orm import assert_statements, count_statements
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine.base import Connection, Engine
 
 
 def _engine() -> Engine:

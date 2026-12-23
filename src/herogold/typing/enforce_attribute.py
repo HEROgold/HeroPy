@@ -12,7 +12,7 @@ class StrictAttributesMeta(type):
     an AttributeError.
     """
 
-    def __new__[**P](mcs: str, name: str, bases: tuple[type, ...], namespace: dict[str, Any]) -> type:
+    def __new__[**P](mcs, name: str, bases: tuple[type, ...], namespace: dict[str, Any]) -> type:
         """Create a new class with strict attribute enforcement."""
         cls = super().__new__(mcs, name, bases, namespace)
         original_init = cls.__init__
