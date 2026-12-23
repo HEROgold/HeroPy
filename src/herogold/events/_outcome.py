@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from concurrent.futures import wait
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -22,7 +22,7 @@ _CHECK_LOOP_SECONDS = 1
 class _Outcome(Awaitable["Published | PublishFailed"]):
     """What ``publish`` returns. Await it, or call ``wait`` in a thread, to include the async consumers."""
 
-    _results: list[Result]
+    _results: Collection[Result]
 
     def __await__(self) -> Generator[Any, None, Published | PublishFailed]:
         return self._settle().__await__()
@@ -70,9 +70,13 @@ class PublishFailed(ExceptionGroup[Exception], _Outcome):
     """The failures so far."""
 
 
-def outcome_of(results: list[Result]) -> Published | PublishFailed:
+def outcome_of(results: Collection[Result]) -> Published | PublishFailed:
     """Give the failures in ``results``. An async call that is still in there counts as not failed."""
-    failures = [result for result in results if isinstance(result, Exception)]
+    failures = [
+        result
+        for result in results
+        if isinstance(result, Exception)
+    ]
     outcome = PublishFailed("consumers failed", failures) if failures else Published([None] * len(results))
     outcome._results = results  # noqa: SLF001 # Private to this module.
     return outcome

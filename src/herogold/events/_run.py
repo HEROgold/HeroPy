@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future, InvalidStateError
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from ._data import ConsumerCancelled
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
+
+    from herogold.events import EventData
 
     from ._consumers import Listener
     from ._data import Consumer
@@ -22,12 +24,12 @@ class Run:
     def __init__(
         self,
         listener: Listener,
-        call: Coroutine[Any, Any, None],
+        call: Coroutine[EventData, EventData, None],
         loop: asyncio.AbstractEventLoop,
         on_end: Callable[[Run, Exception | None], None],
     ) -> None:
         """Prepare ``call``, and call ``on_end`` with its failure, or ``None``, just before ``done`` is set."""
-        self.consumer: Consumer[Any] = listener.consumer
+        self.consumer: Consumer[EventData] = listener.consumer
         self.loop = loop
         self.task: asyncio.Task[None] | None = None
         self.cancelled = False
@@ -47,10 +49,11 @@ class Run:
 
     def cancel(self) -> None:
         """Cancel the call, also if it hasn't started. Only call this in the thread of ``loop``."""
-        if self.task is None:
-            self.cancelled = True
-        else:
-            self.task.cancel()
+        match self.task:
+            case None:
+                self.cancelled = True
+            case task:
+                task.cancel()
 
     def give_up_if_loop_closed(self) -> None:
         """End a call whose loop was closed before it could finish, so nothing waits for it forever."""

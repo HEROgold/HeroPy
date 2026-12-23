@@ -91,12 +91,18 @@ def test_wait_gives_every_failure() -> None:
         bus = EventBus()
         bus.subscribe(OrderPlaced, fail_async)
         bus.subscribe(OrderPlaced, fail)
-        bus.subscribe(ConsumerFailed, lambda failed: heard.append(str(failed.error)))
+
+        def consumer(failed: ConsumerFailed[OrderPlaced]) -> None:
+            heard.append(str(failed.error))
+
+        # pyrefly: ignore[bad-argument-type]
+        bus.subscribe(ConsumerFailed, consumer)
 
         def work() -> None:
             outcome = bus.publish(OrderPlaced(1))
             assert failures(outcome) == ["sync"]
-            assert failures(outcome.wait(timeout=5)) == ["async", "sync"]
+            result = outcome.wait(timeout=5)
+            assert failures(result) == ["async", "sync"]
             assert sorted(heard) == ["async", "sync"]
 
         await asyncio.to_thread(work)
@@ -210,6 +216,7 @@ def test_using_the_bus_on_a_loop_makes_it_remember_that_loop(use: Callable[[Even
 def test_bus_that_never_saw_a_loop_fails_the_async_consumer() -> None:
     fresh = EventBus()
     fresh.subscribe(OrderPlaced, Recorder().hear_async)
+    # pyrefly: ignore[bad-argument-type]
     fresh.subscribe(ConsumerFailed, ignore)
 
     async def main() -> None:
