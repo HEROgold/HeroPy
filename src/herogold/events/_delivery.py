@@ -68,6 +68,7 @@ class Delivery:
             return RuntimeError(f"{_name_of(consumer)} is async, so it needs a running event loop")
 
         def finish(task: asyncio.Task[None]) -> None:
+            coroutine.close()  # For one that was cancelled before its turn. Otherwise this does nothing.
             del self._running[task]
             if not task.cancelled() and (error := task_result(task)):
                 self._on_failure(data, consumer, error)

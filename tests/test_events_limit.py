@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -174,6 +175,18 @@ def test_join_cancels_consumers_that_wait_for_their_turn() -> None:
 
     asyncio.run(main())
     assert started == [0]
+
+
+def test_consumers_cancelled_before_their_first_step_leave_no_warning() -> None:
+    bus, counter = EventBus(), Counter()
+    bus.subscribe(Edited, counter.save, limit=1)
+
+    async def main() -> None:
+        bus.publish(Edited(1))  # asyncio.run cancels it before it gets to run.
+
+    asyncio.run(main())
+    gc.collect()
+    assert counter.done == []
 
 
 def test_limit_does_nothing_for_a_sync_consumer() -> None:

@@ -23,11 +23,8 @@ class Turns:
     async def run(self, call: Coroutine[Any, Any, None]) -> None:
         """Wait for a turn, then run ``call``."""
         semaphore = self._semaphores.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(self._limit))
-        try:
-            async with semaphore:
-                await call
-        finally:
-            call.close()  # For a call that is cancelled before its turn. Otherwise this does nothing.
+        async with semaphore:
+            await call
 
 
 def check_limit(limit: int | None) -> None:
