@@ -33,7 +33,7 @@ class Mailer:
     def send(self, data: OrderPlaced) -> None: ...
     def write(self, data: EventData) -> None: ...
     def left(self, data: UserLeft) -> None: ...
-    @subscribe(OrderPlaced)
+    @subscribe(OrderPlaced, limit=1)
     async def later(self, data: OrderPlaced) -> None: ...
     async def left_later(self, data: UserLeft) -> None: ...
 
@@ -58,7 +58,7 @@ def correct_use(shop: Shop, mailer: Mailer, bus: EventBus) -> None:
     shop.placed.subscribe(mailer.send)
     shop.placed.subscribe(mailer.write)
     shop.placed.subscribe(mailer.later)
-    bus.subscribe(OrderPlaced, mailer.later)
+    bus.subscribe(OrderPlaced, mailer.later, limit=5)
     assert_type(shop.placed.publish(OrderPlaced(1)), Published | PublishFailed)
     assert_type(bus.publish(OrderPlaced(1)), Published | PublishFailed)
     bus.subscribe(OrderPlaced, mailer.send)

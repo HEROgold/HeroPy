@@ -41,6 +41,7 @@ Where to look in this package:
 - ``_bus``: ``EventBus``, where all events go through, and what happens when a consumer fails.
 - ``_consumers``: who listens to which events.
 - ``_delivery``: how consumers are called, awaited and cancelled.
+- ``_turns``: how an async consumer with a ``limit`` waits for its turn.
 - ``_outcome``: what ``publish`` returns, and what awaiting it does.
 """
 

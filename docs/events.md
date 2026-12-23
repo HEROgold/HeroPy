@@ -46,7 +46,7 @@ class Mailer:
 | --- | --- | --- |
 | Runs | before `publish` returns, one after another | as an asyncio task, after `publish` returns, at the same time as others |
 | While it waits | the publisher and the event loop wait too | the rest of the app keeps running |
-| Handles events in the order they were published | yes | not always |
+| Handles events in the order they were published | yes | with `limit=1` |
 | Needs a running event loop | no | yes, otherwise it fails with a `RuntimeError` |
 
 All sync consumers of an event are done before its async ones start. An async consumer sees the context variables the publisher had.
@@ -60,22 +60,29 @@ outcome = await shop.placed.publish(OrderPlaced(1))  # waits for every consumer
 
 If the waiting publisher is cancelled, the consumers keep running.
 
-### Events can overlap
+### Limit an async consumer
 
-An async consumer can still be busy with one event when the next one starts, and it can finish them in another order. If a message is edited twice and saving the first edit takes longer, the old text overwrites the new one. Use a sync consumer when order matters, or let the consumer put events in its own `asyncio.Queue`.
+An async consumer can still be busy with one event when the next one starts. A burst of 1000 events starts it 1000 times at once, and it can finish them in another order. If a message is edited twice and saving the first edit takes longer, the old text overwrites the new one.
 
-The bus doesn't limit how many tasks run. A consumer that calls a slow service can limit its own calls. The other tasks still exist while they wait:
+Set a `limit` to change that:
 
 ```python
-class Webhook:
-    def __init__(self) -> None:
-        self._limit = asyncio.Semaphore(5)
+class Mirror:
+    @subscribe(MessageEdited, limit=1)      # one at a time, in the order they were published
+    async def save(self, data: MessageEdited) -> None: ...
 
-    @subscribe(OrderPlaced)
-    async def call(self, data: OrderPlaced) -> None:
-        async with self._limit:
-            await post(data)
+    @subscribe(OrderPlaced, limit=5)        # at most five calls at once
+    async def call_webhook(self, data: OrderPlaced) -> None: ...
+
+default_bus.subscribe(OrderPlaced, post, limit=5)
+shop.placed.subscribe(post, limit=5)
 ```
+
+- Events over the limit wait for their turn. None are dropped, so a consumer that never catches up uses more and more memory.
+- Each subscription has its own limit, and with `@subscribe` so does each object. To keep two kinds of events in order, subscribe once to a base class they share.
+- If a consumer is subscribed to an object's event and to the bus, the limit on the object's event counts.
+- A limit does nothing for a sync consumer.
+- A limited consumer must not await an event that it hears itself. It would keep its turn while it waits for that same turn. Publish without `await` there.
 
 ### Shut down
 
@@ -85,7 +92,7 @@ class Webhook:
 cancelled = await default_bus.join(timeout=10)
 ```
 
-It also waits for consumers that start meanwhile. After the timeout it cancels the ones that are left, waits until they stop, and returns them. A consumer that catches `asyncio.CancelledError` and carries on delays `join` until it is done.
+It also waits for consumers that start meanwhile or that wait for their turn. After the timeout it cancels the ones that are left, waits until they stop, and returns them. A consumer that catches `asyncio.CancelledError` and carries on delays `join` until it is done.
 
 `join` covers every consumer on the bus, whoever subscribed it. Call it from the application, not from a library. A library that needs its own shutdown should use [its own bus](#use-a-separate-bus). A consumer can't call `join` on its own bus, because it would wait for itself.
 
