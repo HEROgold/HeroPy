@@ -66,6 +66,7 @@ class BoundEvent[Data: EventData]:
 
         ``limit`` works as in :meth:`EventBus.subscribe`. It goes before the limit ``consumer`` has on the bus.
         """
+        self._bus._remember_loop()  # noqa: SLF001 # Private to this package.
         self._consumers.add(EventData, consumer, limit)
 
     def unsubscribe(self, consumer: Consumer[Data]) -> None:

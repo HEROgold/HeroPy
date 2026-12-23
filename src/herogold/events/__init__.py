@@ -30,6 +30,7 @@ Async consumers subscribe in the same way. Each one starts as an asyncio task on
 
     shop.placed.publish(OrderPlaced(1))                  # fire and forget
     outcome = await shop.placed.publish(OrderPlaced(1))  # every failure, sync and async
+    outcome = shop.placed.publish(OrderPlaced(1)).wait()  # the same, in a thread without an event loop
 
 The bus also publishes each failure as :class:`ConsumerFailed`.
 
@@ -41,8 +42,9 @@ Where to look in this package:
 - ``_bus``: ``EventBus``, where all events go through, and what happens when a consumer fails.
 - ``_consumers``: who listens to which events.
 - ``_delivery``: how consumers are called, awaited and cancelled.
+- ``_run``: one call of an async consumer, from start to end.
 - ``_turns``: how an async consumer with a ``limit`` waits for its turn.
-- ``_outcome``: what ``publish`` returns, and what awaiting it does.
+- ``_outcome``: what ``publish`` returns, and how to wait for the async consumers.
 """
 
 from __future__ import annotations

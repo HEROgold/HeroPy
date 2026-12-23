@@ -39,6 +39,7 @@ class EventBus:
         With a ``limit``, an async consumer handles at most that many events of this subscription at once. The others
         wait, in the order they were published. It does nothing for a sync consumer.
         """
+        self._remember_loop()
         self._consumers.add(event, consumer, limit)
 
     def unsubscribe[Data: EventData](self, event: type[Data], consumer: Consumer[Data]) -> None:
@@ -52,11 +53,13 @@ class EventBus:
     def publish(self, data: EventData) -> Published | PublishFailed:
         """Call the sync consumers of ``data`` in the order they subscribed, then start the async ones.
 
-        An async consumer needs a running event loop. Without one it fails with a ``RuntimeError``.
+        Async consumers run on the event loop of this thread. In a thread without one, they run on the loop this bus was
+        last used on. If that isn't running either, they fail with a ``RuntimeError``.
 
         Returns:
             A :class:`PublishFailed` group with the failures so far, or else :class:`Published`. It is returned rather
-            than raised, so check for it. Await it to wait for the async consumers and get their failures too.
+            than raised, so check for it. Await it, or call its ``wait`` in a thread, to get the failures
+            of the async consumers too.
 
         """
         return self._publish_to(data, [])
@@ -77,7 +80,12 @@ class EventBus:
 
     def _subscribe_weakly(self, event: type[EventData], consumer: MethodType, limit: int | None) -> None:
         """Subscribe a bound method until its object is gone."""
+        self._remember_loop()
         self._consumers.add_weakly(event, consumer, limit)
+
+    def _remember_loop(self) -> None:
+        """Remember the loop that runs in this thread, for events that other threads publish."""
+        self._delivery.remember_loop()
 
     def _publish_to(self, data: EventData, own: list[Listener]) -> Published | PublishFailed:
         """Call the ``own`` consumers of an object's event, then the ones on this bus. Each one is called once."""

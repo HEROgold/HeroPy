@@ -47,7 +47,7 @@ class Mailer:
 | Runs | before `publish` returns, one after another | as an asyncio task, after `publish` returns, at the same time as others |
 | While it waits | the publisher and the event loop wait too | the rest of the app keeps running |
 | Handles events in the order they were published | yes | with `limit=1` |
-| Needs a running event loop | no | yes, otherwise it fails with a `RuntimeError` |
+| Needs a running event loop | no | yes, in this thread or [another one](#async-consumers-and-threads). Otherwise it fails with a `RuntimeError` |
 
 All sync consumers of an event are done before its async ones start. An async consumer sees the context variables the publisher had.
 
@@ -157,11 +157,32 @@ class OrderCounter:
             self.count += 1
 ```
 
-A thread without an event loop can't start async consumers. Publish on the loop's thread instead. All consumers then run there, and the thread doesn't get the outcome:
+### Async consumers and threads
+
+A thread without an event loop can publish to async consumers. They run on the event loop that the bus remembers:
+
+```python
+async def main() -> None:
+    mailer = Mailer()                                    # the bus remembers this loop
+    await asyncio.to_thread(work)
+
+def work() -> None:
+    outcome = shop.placed.publish(OrderPlaced(1))        # sync failures, doesn't wait
+    everything = outcome.wait(timeout=10)                # all failures, blocks this thread
+```
+
+- You don't have to pass the loop. The bus remembers it when you subscribe, publish or call `join` while the loop runs. Creating an object that uses `@subscribe` counts too.
+- If you only subscribe before the loop starts, and only threads publish, the bus never sees the loop. Async consumers then fail with a `RuntimeError`. Subscribe one of them inside `main` to prevent that.
+- The bus keeps the first loop until it stops. A thread that runs its own loop uses that one for the events it publishes.
+- Sync consumers still run in the publishing thread, so they must be thread-safe.
+- `wait` raises a `TimeoutError` when the time is up, and the consumers keep running. In a thread with a running event loop it raises a `RuntimeError`, because it would block the loop. Use `await` there.
+
+To run the sync consumers on the loop too, hand over the whole call. The thread then doesn't get the outcome:
 
 ```python
 loop.call_soon_threadsafe(shop.placed.publish, OrderPlaced(1))
 ```
+
 ## Use a separate bus
 
 Pass a bus to keep events away from `default_bus`, for example in tests, where subscriptions on `default_bus` carry over from one test to the next:
