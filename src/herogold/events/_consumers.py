@@ -69,12 +69,14 @@ class ConsumerList:
 
     def that_hear(self, data: EventData) -> list[Listener]:
         """Return the consumers of ``data``'s class and its base classes, each one once."""
+        consumers: list[Consumer[Any]] = []
         listeners: list[Listener] = []
         for subscription in tuple(self._subscriptions):
             if not isinstance(data, subscription.event):
                 continue
             consumer = subscription.consumer()
-            if consumer is not None and all(consumer != listener.consumer for listener in listeners):
+            if consumer is not None and consumer not in consumers:
+                consumers.append(consumer)
                 listeners.append(Listener(consumer, subscription.turns))
         return listeners
 
