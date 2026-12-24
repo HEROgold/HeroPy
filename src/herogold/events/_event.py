@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Never, Self, overload
 
+from herogold.protocols import Event as _PEvent
+
 from ._bus import EventBus, default_bus
 from ._consumers import ConsumerList
 from ._data import EventData
@@ -16,7 +18,7 @@ if TYPE_CHECKING:
 class Event[Data: EventData]:
     """Declares an event on a class. Each instance gets its own :class:`BoundEvent`."""
 
-    def __init__(self, bus: EventBus = default_bus) -> None:
+    def __init__(self, bus: EventBus[EventData] = default_bus) -> None:
         """Declare an event that publishes through ``bus``."""
         self._bus = bus
 
@@ -29,7 +31,12 @@ class Event[Data: EventData]:
     @overload
     def __get__(self, instance: object, owner: type) -> BoundEvent[Data]: ...
     def __get__(self, instance: object | None, owner: type) -> Self | BoundEvent[Data]:
-        """Return the event of ``instance``, or this declaration when read on the class."""
+        """Return the event of ``instance``, or this declaration when read on the class.
+
+        Raises:
+            TypeError: If ``owner`` doesn't have a ``__dict__``, because the event needs one to store its consumers.
+
+        """
         if instance is None:
             return self
         if not hasattr(instance, "__dict__"):
@@ -37,22 +44,27 @@ class Event[Data: EventData]:
             raise TypeError(msg)
         attributes = vars(instance)
         if self._name not in attributes:
-            attributes[self._name] = BoundEvent[Data](self._bus)
+            attributes[self._name] = BoundEvent[EventData](self._bus)
         return attributes[self._name]
 
     def __set__(self, instance: object, value: Never) -> None:
-        """Refuse assignment, which would drop the consumers."""
+        """Refuse assignment, which would drop the consumers.
+
+        Raises:
+            AttributeError: Always, because you can't assign to an event.
+
+        """
         msg = f"can't assign to event {self._name!r}"
         raise AttributeError(msg)
 
 
-class BoundEvent[Data: EventData]:
+class BoundEvent[Data: EventData](_PEvent[[Data], None]):
     """The event of one object. You get it by reading an :class:`Event` attribute.
 
     It implements ``herogold.protocols.Event[[Data], None]``.
     """
 
-    def __init__(self, bus: EventBus) -> None:
+    def __init__(self, bus: EventBus[Data]) -> None:
         """Create an event without consumers that publishes through ``bus``."""
         self._bus = bus
         self._consumers = ConsumerList()
@@ -66,6 +78,7 @@ class BoundEvent[Data: EventData]:
 
         ``limit`` works as in :meth:`EventBus.subscribe`. It goes before the limit ``consumer`` has on the bus.
         """
+        self._bus._remember_loop()  # noqa: SLF001 # Private to this package.
         self._consumers.add(EventData, consumer, limit)
 
     def unsubscribe(self, consumer: Consumer[Data]) -> None:

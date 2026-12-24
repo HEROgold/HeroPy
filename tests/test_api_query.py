@@ -337,7 +337,7 @@ def test_api_query_advertised_in_allow_header(api: APIModel[Item]) -> None:
 
 
 @compiles(BigInteger, "sqlite")
-def _bigint_as_integer_on_sqlite(type_, compiler, **kw):
+def _bigint_as_integer_on_sqlite(type_, compiler, **kw) -> str:
     # SQLite only autoincrements a rowid-aliased INTEGER PRIMARY KEY, not BIGINT,
     # so render BaseModel's BigInteger id as INTEGER for the in-memory test engine.
     return "INTEGER"

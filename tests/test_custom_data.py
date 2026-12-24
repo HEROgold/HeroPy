@@ -139,6 +139,6 @@ def test_overflow_returns_413(session: Session) -> None:
     assert excinfo.value.status_code == 413
 
 @compiles(BigInteger, "sqlite")
-def _bigint_as_integer_on_sqlite(type_, compiler, **kw):
+def _bigint_as_integer_on_sqlite(type_, compiler, **kw) -> str:
     # SQLite only autoincrements a rowid-aliased INTEGER PRIMARY KEY, not BIGINT.
     return "INTEGER"

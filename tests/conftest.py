@@ -71,7 +71,7 @@ def _no_autoincrement_on_composite_pk(element: CreateTable, compiler, **kw):
 
 
 @compiles(BigInteger, "sqlite")
-def _bigint_as_integer_on_sqlite(type_, compiler, **kw):
+def _bigint_as_integer_on_sqlite(type_, compiler, **kw) -> str:
     # SQLite only autoincrements a rowid-aliased INTEGER PRIMARY KEY, not BIGINT,
     # so render BaseModel's BigInteger id as INTEGER for the in-memory test engine.
     return "INTEGER"

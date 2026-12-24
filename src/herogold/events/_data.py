@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any
 
 from herogold.errors import HerogoldError
 
-type Consumer[Data] = Callable[[Data], Coroutine[Any, Any, None] | None]
+type Consumer[Data] = Callable[[Data], Coroutine[EventData, EventData, None] | None]
 
 
 @dataclass(frozen=True)
@@ -17,11 +16,11 @@ class EventData:
 
 
 @dataclass(frozen=True)
-class ConsumerFailed(EventData):
+class ConsumerFailed[D: EventData](EventData):
     """A consumer raised ``error`` while it handled ``event``. The bus publishes this for every failure."""
 
-    event: EventData
-    consumer: Consumer[Any]
+    event: D
+    consumer: Consumer[D]
     error: Exception
 
 

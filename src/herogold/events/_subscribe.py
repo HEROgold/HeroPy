@@ -25,7 +25,7 @@ _MARK = "_herogold_event"
 class SubscribeDecorator[Data: EventData](Protocol):
     """Decorator returned by :func:`subscribe`. It accepts only methods that take ``Data``."""
 
-    def __call__[S, Return: Coroutine[Any, Any, None] | None](
+    def __call__[S, Return: Coroutine[EventData, EventData, None] | None](
         self,
         method: Callable[[S, Data], Return],
         /,
@@ -43,10 +43,10 @@ class _Mark:
     limit: int | None
 
 
-class _MarkedMethod:
+class _MarkedMethod[S, Data: EventData, Return: Coroutine[EventData, EventData, None] | None]:
     """Stands in for a method until its class exists, to learn which class that is."""
 
-    def __init__(self, method: Callable[..., Any], mark: _Mark) -> None:
+    def __init__(self, method:  Callable[[S, Data], Return], mark: _Mark) -> None:
         self._method = method
         self._mark = mark
 
@@ -76,7 +76,7 @@ def subscribe[Data: EventData](
     """
     check_limit(limit)
 
-    def mark[S, Return: Coroutine[Any, Any, None] | None](
+    def mark[S, Return: Coroutine[EventData, EventData, None] | None](
         method: Callable[[S, Data], Return],
         /,
     ) -> Callable[[S, Data], Return]:
@@ -92,13 +92,14 @@ def _subscribe_new_objects(owner: type) -> None:
 
     def __new__(cls: type, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401, N807 # It stands in for any __new__.
         create = own_new or _next_new(cls, wrapped)
-        if create is not object.__new__:
-            instance = create(cls, *args, **kwargs)
-        elif (args or kwargs) and cls.__init__ is object.__init__:
-            msg = f"{cls.__name__}() takes no arguments"
-            raise TypeError(msg)
-        else:
-            instance = object.__new__(cls)
+        match create:
+            case object.__new__ if (args or kwargs) and cls.__init__ is object.__init__:
+                msg = f"{cls.__name__}() takes no arguments"
+                raise TypeError(msg)
+            case object.__new__:
+                instance = object.__new__(cls)
+            case _:
+                instance = create(cls, *args, **kwargs)
         _subscribe_marked(instance)
         return instance
 
@@ -114,7 +115,6 @@ def _next_new(cls: type, current: _SubscribingNew) -> Callable[..., Any]:
     mro = cls.__mro__
     position = next(i for i, base in enumerate(mro) if vars(base).get("__new__") is current)
     return next(base.__new__ for base in mro[position + 1 :] if "__new__" in vars(base))
-
 
 def _subscribe_marked(instance: object) -> None:
     for mark, consumer in _marked_consumers(instance):
