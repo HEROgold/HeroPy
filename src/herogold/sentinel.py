@@ -61,8 +61,9 @@ def create_sentinel() -> Any:  # noqa: ANN401
     if sys.version_info >= (3, 15):
         import warnings  # noqa: PLC0415
 
-        warnings.deprecated(
+        warnings.warn(
             "create_sentinel() is deprecated since Python 3.15. Use builtins.sentinel instead.",
+            DeprecationWarning,
             stacklevel=2,
         )
     return _Sentinel()

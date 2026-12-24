@@ -7,7 +7,7 @@ import pytest
 
 from herogold.auto_update.connectors import UpdateError
 from herogold.command import CommandError
-from herogold.errors import HerogoldError, with_exception, with_group, with_known_exception
+from herogold.errors import HerogoldError, with_exception, with_exception_group, with_known_exception
 from herogold.mangling import InvalidNameError, ManglingError
 from herogold.orm.core.errors import AlreadyExistsError, NotFoundError
 from herogold.orm.custom_data import OutOfSpaceError
@@ -71,8 +71,8 @@ def test_with_known_exception_types_async_result_with_exception() -> None:
     assert isinstance(failed, ZeroDivisionError)
 
 
-def test_with_group_returns_values_for_successful_iterable() -> None:
-    @with_group
+def test_with_exception_group_returns_values_for_successful_iterable() -> None:
+    @with_exception_group
     def values() -> Iterable[int | Exception]:
         return (value for value in (1, 2, 3))
 
@@ -139,12 +139,12 @@ def test_with_known_exception_reraises_unknown_exception_async() -> None:
         raise AssertionError(msg)
 
 
-def test_with_group_returns_exception_group_when_any_exception_occurs() -> None:
+def test_with_exception_group_returns_exception_group_when_any_exception_occurs() -> None:
     @with_exception
     def divide(value: int) -> float:
         return 10 / value
 
-    @with_group
+    @with_exception_group
     def mixed() -> Iterable[float | Exception]:
         return (divide(value) for value in (-2, -1, 0, 1, 2))
 
