@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from weakref import WeakMethod
 
+from ._turns import Turns
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import MethodType
@@ -21,6 +23,15 @@ class _Subscription:
     event: type[EventData]
     consumer: Callable[[], Consumer[Any] | None]
     """Returns the consumer, or ``None`` once its object is gone."""
+    turns: Turns | None
+
+
+@dataclass(frozen=True)
+class Listener:
+    """A consumer that hears an event, and the turns it has to wait for if its subscription has a limit."""
+
+    consumer: Consumer[Any]
+    turns: Turns | None
 
 
 class ConsumerList:
@@ -30,17 +41,18 @@ class ConsumerList:
         """Create an empty list."""
         self._subscriptions: list[_Subscription] = []
 
-    def add(self, event: type[EventData], consumer: Consumer[Any]) -> None:
+    def add(self, event: type[EventData], consumer: Consumer[Any], limit: int | None) -> None:
         """Add ``consumer`` and keep it alive. Adding it again for the same event changes nothing."""
+        turns = _turns(limit)
         if not self._find(event, consumer):
-            self._subscriptions.append(_Subscription(event, lambda: consumer))
+            self._subscriptions.append(_Subscription(event, lambda: consumer, turns))
 
-    def add_weakly(self, event: type[EventData], consumer: MethodType) -> None:
+    def add_weakly(self, event: type[EventData], consumer: MethodType, limit: int | None) -> None:
         """Add a bound method until its object is gone."""
         if self._find(event, consumer):
             return
         method = WeakMethod(consumer, lambda _: self._drop(subscription))
-        subscription = _Subscription(event, method)
+        subscription = _Subscription(event, method, _turns(limit))
         self._subscriptions.append(subscription)
 
     def remove(self, event: type[EventData], consumer: Consumer[Any]) -> None:
@@ -55,16 +67,18 @@ class ConsumerList:
             if weak and getattr(subscription.consumer(), "__self__", None) is subscriber:
                 self._drop(subscription)
 
-    def that_hear(self, data: EventData) -> list[Consumer[Any]]:
+    def that_hear(self, data: EventData) -> list[Listener]:
         """Return the consumers of ``data``'s class and its base classes, each one once."""
         consumers: list[Consumer[Any]] = []
+        listeners: list[Listener] = []
         for subscription in tuple(self._subscriptions):
             if not isinstance(data, subscription.event):
                 continue
             consumer = subscription.consumer()
             if consumer is not None and consumer not in consumers:
                 consumers.append(consumer)
-        return consumers
+                listeners.append(Listener(consumer, subscription.turns))
+        return listeners
 
     def has(self, event: type[EventData]) -> bool:
         """Return whether a consumer listens to ``event`` itself, not only to a base class."""
@@ -77,3 +91,7 @@ class ConsumerList:
     def _drop(self, subscription: _Subscription) -> None:
         with suppress(ValueError):  # Already removed.
             self._subscriptions.remove(subscription)
+
+
+def _turns(limit: int | None) -> Turns | None:
+    return None if limit is None else Turns(limit)

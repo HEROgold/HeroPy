@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
 from inspect import getattr_static
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from ._bus import EventBus, default_bus
 from ._data import EventData
+from ._turns import check_limit
 
 if TYPE_CHECKING:
     from types import MethodType
@@ -32,12 +34,21 @@ class SubscribeDecorator[Data: EventData](Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class _Mark:
+    """What ``@subscribe`` was called with."""
+
+    event: type[EventData]
+    bus: EventBus
+    limit: int | None
+
+
 class _MarkedMethod:
     """Stands in for a method until its class exists, to learn which class that is."""
 
-    def __init__(self, method: Callable[..., Any], event: type[EventData], bus: EventBus) -> None:
+    def __init__(self, method: Callable[..., Any], mark: _Mark) -> None:
         self._method = method
-        self._mark = (event, bus)
+        self._mark = mark
 
     def __set_name__(self, owner: type, name: str) -> None:
         """Put the method back on ``owner``, and make ``owner`` subscribe its new objects."""
@@ -51,19 +62,26 @@ class _SubscribingNew(staticmethod):
     """The ``__new__`` of a class with marked methods."""
 
 
-def subscribe[Data: EventData](event: type[Data], bus: EventBus = default_bus) -> SubscribeDecorator[Data]:
+def subscribe[Data: EventData](
+    event: type[Data],
+    bus: EventBus = default_bus,
+    *,
+    limit: int | None = None,
+) -> SubscribeDecorator[Data]:
     """Subscribe a method to ``event`` on ``bus``, for every object of its class.
 
     Each object is subscribed when it is created, and for as long as it exists. The bus doesn't keep it alive.
     A subclass that overrides the method has to mark its own version. Put this decorator above any others.
+    ``limit`` works as in :meth:`EventBus.subscribe`, and counts for each object separately.
     """
+    check_limit(limit)
 
     def mark[S, Return: Coroutine[Any, Any, None] | None](
         method: Callable[[S, Data], Return],
         /,
     ) -> Callable[[S, Data], Return]:
         # The class body only sees the marker. __set_name__ puts the method itself back.
-        return cast("Callable[[S, Data], Return]", _MarkedMethod(method, event, bus))
+        return cast("Callable[[S, Data], Return]", _MarkedMethod(method, _Mark(event, bus, limit)))
 
     return mark
 
@@ -99,9 +117,9 @@ def _next_new(cls: type, current: _SubscribingNew) -> Callable[..., Any]:
 
 
 def _subscribe_marked(instance: object) -> None:
-    for event, bus, consumer in _marked_consumers(instance):
+    for mark, consumer in _marked_consumers(instance):
         try:
-            bus._subscribe_weakly(event, consumer)  # noqa: SLF001 # Private to this package.
+            mark.bus._subscribe_weakly(mark.event, consumer, mark.limit)  # noqa: SLF001 # Private to this package.
         except TypeError as error:
             msg = (
                 f"{type(instance).__name__} can't be weakly referenced, which @subscribe needs. "
@@ -110,9 +128,9 @@ def _subscribe_marked(instance: object) -> None:
             raise TypeError(msg) from error
 
 
-def _marked_consumers(subscriber: object) -> list[tuple[type[EventData], EventBus, MethodType]]:
+def _marked_consumers(subscriber: object) -> list[tuple[_Mark, MethodType]]:
     """Return the marked methods of ``subscriber``, in the order its classes define them."""
     cls = type(subscriber)
     names = dict.fromkeys(name for base in reversed(cls.__mro__) for name in vars(base))
     marks = ((name, getattr(getattr_static(cls, name), _MARK, None)) for name in names)
-    return [(*mark, getattr(subscriber, name)) for name, mark in marks if mark is not None]
+    return [(mark, getattr(subscriber, name)) for name, mark in marks if mark is not None]

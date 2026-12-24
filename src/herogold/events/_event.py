@@ -61,9 +61,12 @@ class BoundEvent[Data: EventData]:
         """Return an event on the same bus without consumers, for the copied object."""
         return type(self)(self._bus)
 
-    def subscribe(self, consumer: Consumer[Data]) -> None:
-        """Call ``consumer`` when this object publishes. Subscribing it again changes nothing."""
-        self._consumers.add(EventData, consumer)
+    def subscribe(self, consumer: Consumer[Data], *, limit: int | None = None) -> None:
+        """Call ``consumer`` when this object publishes. Subscribing it again changes nothing.
+
+        ``limit`` works as in :meth:`EventBus.subscribe`. It goes before the limit ``consumer`` has on the bus.
+        """
+        self._consumers.add(EventData, consumer, limit)
 
     def unsubscribe(self, consumer: Consumer[Data]) -> None:
         """Undo :meth:`subscribe`. Does nothing if ``consumer`` isn't subscribed."""

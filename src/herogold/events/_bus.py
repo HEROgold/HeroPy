@@ -9,9 +9,9 @@ from ._data import ConsumerFailed, EventData
 from ._delivery import Delivery, report_unhandled
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from types import MethodType
 
+    from ._consumers import Listener
     from ._data import Consumer
     from ._outcome import Published, PublishFailed
 
@@ -24,13 +24,22 @@ class EventBus:
         self._consumers = ConsumerList()
         self._delivery = Delivery(self._handle_failure)
 
-    def subscribe[Data: EventData](self, event: type[Data], consumer: Consumer[Data]) -> None:
+    def subscribe[Data: EventData](
+        self,
+        event: type[Data],
+        consumer: Consumer[Data],
+        *,
+        limit: int | None = None,
+    ) -> None:
         """Call ``consumer`` for every ``event`` and its subclasses, so ``EventData`` means every event.
 
         The bus keeps ``consumer`` alive until you unsubscribe it, unless :func:`subscribe` already subscribed it.
         Subscribing the same consumer to the same event again changes nothing.
+
+        With a ``limit``, an async consumer handles at most that many events of this subscription at once. The others
+        wait, in the order they were published. It does nothing for a sync consumer.
         """
-        self._consumers.add(event, consumer)
+        self._consumers.add(event, consumer, limit)
 
     def unsubscribe[Data: EventData](self, event: type[Data], consumer: Consumer[Data]) -> None:
         """Undo :meth:`subscribe`. Does nothing if ``consumer`` isn't subscribed to ``event``."""
@@ -50,7 +59,7 @@ class EventBus:
             than raised, so check for it. Await it to wait for the async consumers and get their failures too.
 
         """
-        return self._publish_to(data, ())
+        return self._publish_to(data, [])
 
     async def join(self, timeout: float | None = None) -> list[Consumer[Any]]:  # noqa: ASYNC109 # It cancels the consumers.
         """Wait until no async consumer of this bus is running, including those started meanwhile.
@@ -66,14 +75,15 @@ class EventBus:
         """
         return await self._delivery.join(timeout)
 
-    def _subscribe_weakly(self, event: type[EventData], consumer: MethodType) -> None:
+    def _subscribe_weakly(self, event: type[EventData], consumer: MethodType, limit: int | None) -> None:
         """Subscribe a bound method until its object is gone."""
-        self._consumers.add_weakly(event, consumer)
+        self._consumers.add_weakly(event, consumer, limit)
 
-    def _publish_to[Data: EventData](self, data: Data, own_consumers: Iterable[Consumer[Data]]) -> Published | PublishFailed:
-        """Call ``own_consumers``, then the consumers on this bus. Each one is called once."""
-        own = list(own_consumers)
-        return self._delivery.deliver(data, own + [c for c in self._consumers.that_hear(data) if c not in own])
+    def _publish_to(self, data: EventData, own: list[Listener]) -> Published | PublishFailed:
+        """Call the ``own`` consumers of an object's event, then the ones on this bus. Each one is called once."""
+        already = [listener.consumer for listener in own]
+        others = [listener for listener in self._consumers.that_hear(data) if listener.consumer not in already]
+        return self._delivery.deliver(data, own + others)
 
     def _handle_failure(self, data: EventData, consumer: Consumer[Any], error: Exception) -> None:
         """Publish ``ConsumerFailed``, and report the failure if nobody subscribed to that."""

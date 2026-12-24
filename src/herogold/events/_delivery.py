@@ -14,6 +14,7 @@ from ._outcome import outcome_of, task_result
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ._consumers import Listener
     from ._data import Consumer, EventData
     from ._outcome import Published, PublishFailed, Result
 
@@ -28,16 +29,16 @@ class Delivery:
         self._on_failure = on_failure
         self._running: dict[asyncio.Task[None], Consumer[Any]] = {}
 
-    def deliver[Data: EventData](self, data: Data, consumers: list[Consumer[Data]]) -> Published | PublishFailed:
-        """Call the sync ``consumers`` in order, then start the async ones."""
+    def deliver(self, data: EventData, listeners: list[Listener]) -> Published | PublishFailed:
+        """Call the sync consumers in order, then start the async ones."""
         # Calling an async consumer only makes its coroutine, so every sync consumer is done before any task starts.
-        returned = [(consumer, _return_exception(consumer, data)) for consumer in consumers]
+        returned = [(listener, _return_exception(listener.consumer, data)) for listener in listeners]
         results = [
-            self._start_task(value, consumer, data) if isinstance(value, Coroutine) else value for consumer, value in returned
+            self._start_task(value, listener, data) if isinstance(value, Coroutine) else value for listener, value in returned
         ]
-        for consumer, result in zip(consumers, results, strict=True):
+        for listener, result in zip(listeners, results, strict=True):
             if isinstance(result, Exception):
-                self._on_failure(data, consumer, result)
+                self._on_failure(data, listener.consumer, result)
         return outcome_of(results)
 
     async def join(self, timeout: float | None) -> list[Consumer[Any]]:  # noqa: ASYNC109 # It cancels the consumers.
@@ -55,22 +56,24 @@ class Delivery:
             # A consumer can ignore the cancellation and finish anyway.
             cancelled += [consumer for task, consumer in running.items() if task in late and task.cancelled()]
         if cancelled:
-            names = ", ".join(map(_name_of, cancelled))
+            names = ", ".join(dict.fromkeys(map(_name_of, cancelled)))
             loop.call_exception_handler({"message": f"join timed out and cancelled {names}"})
         return cancelled
 
-    def _start_task(self, coroutine: Coroutine[Any, Any, None], consumer: Consumer[Any], data: EventData) -> Result:
+    def _start_task(self, coroutine: Coroutine[Any, Any, None], listener: Listener, data: EventData) -> Result:
+        consumer = listener.consumer
         loop = _running_loop()
         if loop is None:
             coroutine.close()
             return RuntimeError(f"{_name_of(consumer)} is async, so it needs a running event loop")
 
         def finish(task: asyncio.Task[None]) -> None:
+            coroutine.close()  # For one that was cancelled before its turn. Otherwise this does nothing.
             del self._running[task]
             if not task.cancelled() and (error := task_result(task)):
                 self._on_failure(data, consumer, error)
 
-        task = loop.create_task(coroutine)
+        task = loop.create_task(listener.turns.run(coroutine) if listener.turns else coroutine)
         self._running[task] = consumer  # The loop itself only keeps a weak reference to a task.
         task.add_done_callback(finish)
         return task
