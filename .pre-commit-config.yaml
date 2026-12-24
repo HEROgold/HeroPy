@@ -26,7 +26,7 @@ repos:
 
   # Keep uv.lock honest whenever pyproject.toml changes.
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.13
+    rev: 0.14.0
     hooks:
       - id: uv-lock
 
