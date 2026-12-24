@@ -6,7 +6,7 @@
 
 - **Event**: something a class announces, declared as an attribute, such as `placed = Event[OrderPlaced]()`.
 - **Event data**: the frozen dataclass an event carries. It subclasses `EventData`.
-- **Consumer**: a function or method that takes the event data and returns `None`.
+- **Consumer**: a function or method that takes the event data and returns `None`. It can be `async def`.
 - **Bus**: the object all events go through. `default_bus` is the one every event uses unless you pass another.
 
 ## Choose what to listen to
@@ -31,32 +31,105 @@ Keep a reference to an object that uses `@subscribe`. A bare `Mailer()` that not
 
 Declaring `placed = Event[OrderPlaced]()` subscribes nothing. The publisher only looks up the consumers when it calls `publish`.
 
-## When a consumer fails
+## Sync and async consumers
 
-Publishing is meant to be fire and forget: the publisher announces something and doesn't depend on what the consumers do with it. So a consumer should handle its own errors where it can.
-
-When a consumer does raise, the other consumers still run. Then `publish` returns one `ExceptionGroup` with every failure. It doesn't raise the group, so check for it:
+Write a consumer with `def` or `async def`. You subscribe and publish in the same way:
 
 ```python
-outcome = shop.placed.publish(OrderPlaced(1))
-if isinstance(outcome, ExceptionGroup):
-    logger.error("order 1 had failures", exc_info=outcome)
+class Mailer:
+    @subscribe(OrderPlaced)
+    async def send(self, data: OrderPlaced) -> None:
+        await smtp.send(...)
 ```
 
-The return type is `Iterable[None] | ExceptionGroup[Exception]`. A type checker reports code that uses the result without handling the group. `ty` and pyrefly don't report a call that ignores the result, and nothing happens at runtime either, so a bare `shop.placed.publish(...)` hides failures.
+| | `def` | `async def` |
+| --- | --- | --- |
+| Runs | before `publish` returns, one after another | as an asyncio task, after `publish` returns, at the same time as others |
+| While it waits | the publisher and the event loop wait too | the rest of the app keeps running |
+| Handles events in the order they were published | yes | not always |
+| Needs a running event loop | no | yes, otherwise it fails with a `RuntimeError` |
+
+All sync consumers of an event are done before its async ones start. An async consumer sees the context variables the publisher had.
+
+Await the result of `publish` to wait for the async consumers of that one event:
+
+```python
+shop.placed.publish(OrderPlaced(1))                  # doesn't wait
+outcome = await shop.placed.publish(OrderPlaced(1))  # waits for every consumer
+```
+
+If the waiting publisher is cancelled, the consumers keep running.
+
+### Events can overlap
+
+An async consumer can still be busy with one event when the next one starts, and it can finish them in another order. If a message is edited twice and saving the first edit takes longer, the old text overwrites the new one. Use a sync consumer when order matters, or let the consumer put events in its own `asyncio.Queue`.
+
+The bus doesn't limit how many tasks run. A consumer that calls a slow service can limit its own calls. The other tasks still exist while they wait:
+
+```python
+class Webhook:
+    def __init__(self) -> None:
+        self._limit = asyncio.Semaphore(5)
+
+    @subscribe(OrderPlaced)
+    async def call(self, data: OrderPlaced) -> None:
+        async with self._limit:
+            await post(data)
+```
+
+### Shut down
+
+`asyncio.run` cancels tasks that are still running when the app ends. Call `join` first to let consumers finish:
+
+```python
+cancelled = await default_bus.join(timeout=10)
+```
+
+It also waits for consumers that start meanwhile. After the timeout it cancels the ones that are left, waits until they stop, and returns them. A consumer that catches `asyncio.CancelledError` and carries on delays `join` until it is done.
+
+`join` covers every consumer on the bus, whoever subscribed it. Call it from the application, not from a library. A library that needs its own shutdown should use [its own bus](#use-a-separate-bus). A consumer can't call `join` on its own bus, because it would wait for itself.
+
+## When a consumer fails
+
+A consumer should handle its own errors where it can. When one does raise, the other consumers still run, and the failure shows up in two places.
+
+**The publisher gets it back.** `publish` returns a `PublishFailed`, which is an `ExceptionGroup`, with the failures so far. Those are the sync ones. Await it to get the async ones too. Without failures you get a `Published`. The group is returned, not raised, so check for it:
+
+```python
+outcome = await shop.placed.publish(OrderPlaced(1))
+if isinstance(outcome, PublishFailed):
+    print("follow-ups that failed:", outcome.exceptions)
+```
+
+**The bus publishes `ConsumerFailed`.** Subscribe to it to hear every failure on the bus in one place:
+
+```python
+@subscribe(ConsumerFailed)
+def log(self, failed: ConsumerFailed) -> None:
+    logger.error("%s failed on %s", failed.consumer, failed.event, exc_info=failed.error)
+```
+
+When nobody subscribed to `ConsumerFailed`, the bus reports the failure itself, even if the publisher got it back:
+
+- With a running event loop, it calls the [loop's exception handler](https://docs.python.org/3/library/asyncio-eventloop.html#error-handling-api), which prints the traceback unless you replace it.
+- Without one, it logs an error to the `herogold.events` logger.
+
+A consumer of `EventData` hears `ConsumerFailed` too, but that doesn't count as handling it. If a consumer of `ConsumerFailed` fails, the bus reports both errors and publishes nothing more.
+
+A consumer that `join` cancels hasn't failed, so there is no `ConsumerFailed`. A publisher that waits for it gets a `ConsumerCancelled` in the group.
 
 If a consumer publishes an event itself, it gets that event's group. To pass the failures on, raise the group in the consumer. It then arrives as a group inside the outer group.
-
 ### Why consumers don't return results
 
-`publish` could return what each consumer returned. It doesn't, because the publisher would then depend on who is listening. Consumers return `None`, and without failures `publish` returns one `None` per consumer. To send an answer back, publish another event.
+`publish` could return what each consumer returned. It doesn't, because the publisher would then depend on who is listening. Consumers return `None`, and `Published` is a list with one `None` per consumer. To send an answer back, publish another event.
 
 ## The Event protocol
 
 `herogold.protocols.Event[**P, Return]` describes any event with `subscribe`, `unsubscribe` and `publish`, whatever its consumers take and return. Write functions against it to accept other event implementations too. The event of an object, such as `shop.placed`, fits `Event[[OrderPlaced], None]`.
+
 ## Threads
 
-Consumers run one after another, in the thread that calls `publish`. A slow consumer delays the ones after it, and the publisher.
+Sync consumers run one after another, in the thread that calls `publish`. A slow one delays the ones after it, and the publisher.
 
 This module takes no locks, so follow two rules when more than one thread publishes:
 
@@ -77,10 +150,11 @@ class OrderCounter:
             self.count += 1
 ```
 
-## Async
+A thread without an event loop can't start async consumers. Publish on the loop's thread instead. All consumers then run there, and the thread doesn't get the outcome:
 
-`publish` is sync, and type checkers reject an `async def` consumer. You can call `publish` from async code, but the event loop waits until every consumer is done.
-
+```python
+loop.call_soon_threadsafe(shop.placed.publish, OrderPlaced(1))
+```
 ## Use a separate bus
 
 Pass a bus to keep events away from `default_bus`, for example in tests, where subscriptions on `default_bus` carry over from one test to the next:

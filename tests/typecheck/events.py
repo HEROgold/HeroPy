@@ -5,11 +5,10 @@ Each ``ignore`` comment marks a line that must be an error.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, assert_type
 
-from herogold.events import BoundEvent, Event, EventBus, EventData, default_bus, subscribe
+from herogold.events import BoundEvent, Event, EventBus, EventData, Published, PublishFailed, default_bus, subscribe
 
 if TYPE_CHECKING:
     from herogold import protocols
@@ -34,7 +33,9 @@ class Mailer:
     def send(self, data: OrderPlaced) -> None: ...
     def write(self, data: EventData) -> None: ...
     def left(self, data: UserLeft) -> None: ...
+    @subscribe(OrderPlaced)
     async def later(self, data: OrderPlaced) -> None: ...
+    async def left_later(self, data: UserLeft) -> None: ...
 
 
 class OwnBus:
@@ -46,6 +47,9 @@ class WrongMark:
     @subscribe(OrderPlaced)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
     def left(self, data: UserLeft) -> None: ...
 
+    @subscribe(OrderPlaced)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
+    async def left_later(self, data: UserLeft) -> None: ...
+
 
 def correct_use(shop: Shop, mailer: Mailer, bus: EventBus) -> None:
     assert_type(shop.placed, BoundEvent[OrderPlaced])
@@ -53,15 +57,22 @@ def correct_use(shop: Shop, mailer: Mailer, bus: EventBus) -> None:
     _event: protocols.Event[[OrderPlaced], None] = shop.placed
     shop.placed.subscribe(mailer.send)
     shop.placed.subscribe(mailer.write)
-    assert_type(shop.placed.publish(OrderPlaced(1)), Iterable[None] | ExceptionGroup[Exception])
-    assert_type(bus.publish(OrderPlaced(1)), Iterable[None] | ExceptionGroup[Exception])
+    shop.placed.subscribe(mailer.later)
+    bus.subscribe(OrderPlaced, mailer.later)
+    assert_type(shop.placed.publish(OrderPlaced(1)), Published | PublishFailed)
+    assert_type(bus.publish(OrderPlaced(1)), Published | PublishFailed)
     bus.subscribe(OrderPlaced, mailer.send)
     bus.subscribe(EventData, mailer.write)
 
 
+async def correct_await(shop: Shop) -> None:
+    assert_type(await shop.placed.publish(OrderPlaced(1)), Published | PublishFailed)
+
+
 def wrong_use(shop: Shop, mailer: Mailer, bus: EventBus) -> None:
     shop.placed.subscribe(mailer.left)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
-    shop.placed.subscribe(mailer.later)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
+    shop.placed.subscribe(mailer.left_later)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
+    bus.subscribe(OrderPlaced, mailer.left_later)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
     shop.placed.publish(UserLeft("x"))  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]
     shop.placed = BoundEvent[OrderPlaced](default_bus)  # ty: ignore[invalid-assignment]  # pyrefly: ignore [bad-argument-type]
     bus.subscribe(OrderPlaced, mailer.left)  # ty: ignore[invalid-argument-type]  # pyrefly: ignore [bad-argument-type]

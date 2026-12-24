@@ -8,7 +8,7 @@ A single package containing personal utilities.
 
 ## Events
 
-`herogold.events` lets any class declare, publish and subscribe to typed events. Every event goes through a bus, so a logger can listen to all of them. The [events guide](docs/events.md) covers subscribing, failures and threads.
+`herogold.events` lets any class declare, publish and subscribe to typed events. Every event goes through a bus, so a logger can listen to all of them. The [events guide](docs/events.md) covers subscribing, async consumers, failures and threads.
 
 ## Python 3.15
 
