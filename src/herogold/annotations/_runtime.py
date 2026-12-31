@@ -37,6 +37,13 @@ class RuntimeReader(AnnotationReader[object, object]):
 def document[F: Callable[..., object]](fn: F) -> F:
     """Write a function's ``Annotated`` metadata into its docstring.
 
+    Use it when something reads ``__doc__`` while the program runs, such as ``help()``, pydoc or a tool
+    that builds help text from docstrings.
+
+    Don't use it on functions that a framework configures through ``Annotated``, such as FastAPI routes
+    or Typer commands, because it removes that metadata from the signature. A documentation site doesn't
+    need it either: load ``herogold.annotations.docs_extension`` instead.
+
     ``__signature__`` is set to show the plain types. A function without descriptions or ``Raises``
     stays as it was. Under ``@classmethod`` or ``@staticmethod``, put ``@document`` closest to ``def``.
 

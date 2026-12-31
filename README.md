@@ -6,6 +6,10 @@ A single package containing personal utilities.
 
 `herogold.dispatch` has a `singledispatch` that is about 1.5x faster than the one in `functools`, and a `multidispatch` for several arguments that is about 3.5x faster than `multimethod.multidispatch` on a repeated call with two arguments. The [dispatch README](src/herogold/dispatch/README.md) has an example and all measurements.
 
+## Docs from annotations
+
+`herogold.annotations` builds `Args:`, `Returns:` and `Raises:` sections from `Annotated` metadata, with a `@document` decorator for `help()` and a Griffe extension for documentation sites. The [annotations guide](docs/annotations.md) says when to use each.
+
 ## Events
 
 `herogold.events` lets any class declare, publish and subscribe to typed events. Every event goes through a bus, so a logger can listen to all of them. The [events guide](docs/events.md) covers subscribing, async consumers, failures and threads.
