@@ -31,7 +31,10 @@ services = [
     "watchdog>=6.0.0",
 ]
 all = [
-    "herogold[orm,api,services,updater]",
+    "herogold[api,docs,orm,services,updater]",
+]
+docs = [
+    "griffelib>=2.5.0",
 ]
 
 [project.urls]
